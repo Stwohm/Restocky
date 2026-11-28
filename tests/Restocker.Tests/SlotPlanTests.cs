@@ -31,6 +31,27 @@ public sealed class SlotPlanTests
         Assert.NotNull(plans.Layout(seller).DisplaySlots()[9].Plan);
     }
 
+    [Theory]
+    [InlineData(5, 6, true, false, 0)]
+    [InlineData(6, 6, true, false, 6)]
+    [InlineData(5, 6, true, true, 0)]
+    [InlineData(6, 6, true, true, 6)]
+    [InlineData(5, 0, true, false, 0)]
+    [InlineData(5, 6, false, false, 5)]
+    public void Board_and_manual_restock_respect_lot_policy(int stock, int minimum, bool automatic, bool fill, int expected)
+    {
+        var seller = Seller(1, "RetainerA");
+        var plans = new SlotPlans { [seller.Key] = [new(Item, true, 1, 10)] };
+        var rejected = -1;
+        var actions = RestockPlanner.Plan(Item, true, 10, 0, 10, 20, [new(seller.Key, seller.Key, stock)],
+            new Dictionary<string, int> { [seller.Key] = 20 }, retainers: [seller], plans: plans,
+            fillOnly: fill, fullPlannedLots: !fill, minimum: minimum, enforceMinimum: automatic,
+            belowMinimum: n => rejected = n);
+        Assert.Equal(expected, actions.Sum(a => a.Quantity));
+        if (automatic && minimum > stock) Assert.Equal(stock, rejected);
+        if (!automatic) Assert.True(Assert.Single(actions).BelowMinimum(minimum));
+    }
+
     [Fact]
     public void Fill_prefers_complete_lots_across_stacks_and_respects_the_source_limit()
     {

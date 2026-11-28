@@ -6,10 +6,10 @@ using Restocker.Market;
 
 namespace Restocker.Plan;
 
-internal enum RestockSkipReason { None, NoStock, NoSlot, PreferredRetainerFull, SourceRetainerFull, Unavailable, SourceUnavailable, WriteFailed, TimedOut, PriceUnavailable, Unconfirmed, CrystalWithdrawalPending, CrystalWithdrawalFailed, NoFullLot }
+internal enum RestockSkipReason { None, NoStock, NoSlot, PreferredRetainerFull, SourceRetainerFull, Unavailable, SourceUnavailable, WriteFailed, TimedOut, PriceUnavailable, Unconfirmed, CrystalWithdrawalPending, CrystalWithdrawalFailed, NoFullLot, BelowMinimum }
 
 internal sealed record AutoRestockPlan(uint ItemId, bool IsHq, AutoRestockPriceKind PriceKind, List<PlannedAction> Actions,
-    RestockSkipReason SkipReason = RestockSkipReason.None, string? RetainerName = null);
+    RestockSkipReason SkipReason = RestockSkipReason.None, string? RetainerName = null, string? LotNote = null, int Minimum = 0);
 
 /// <summary>Plans one pass from the current character's post-reprice snapshots.</summary>
 internal static class AutoRestockPlanner
@@ -54,18 +54,22 @@ internal static class AutoRestockPlanner
             }
 
             var sources = Sources(itemId, hq, retainers, character, keepFor?.Invoke(itemId, hq) ?? 0);
+            int? rejected = null;
             var actions = RestockPlanner.Plan(itemId, hq, target, listedUnits,
                 RestockPlanner.PerListing(entry, existing.Select(l => l.Quantity)), price, sources, free,
-                preferences, sellOn, retainers, slotPlans, earlier, fullPlannedLots: missing.HasValue);
+                preferences, sellOn, retainers, slotPlans, earlier, fullPlannedLots: missing.HasValue, minimum: entry.MinPerListing,
+                enforceMinimum: true, belowMinimum: n => rejected = Math.Max(rejected ?? 0, n));
+            var note = rejected.HasValue && (actions.Count == 0 || rejected > 0)
+                ? RestockPlanner.MinimumReason(entry.MinPerListing, rejected.Value) : null;
             if (actions.Count == 0)
             {
-                var reason = sources.Count == 0 ? RestockSkipReason.NoStock
+                var reason = note != null ? RestockSkipReason.BelowMinimum : sources.Count == 0 ? RestockSkipReason.NoStock
                     : sellOn != null && preferred != null && free[preferred.Key] == 0 ? RestockSkipReason.PreferredRetainerFull
                     : free.Values.All(n => n == 0) ? RestockSkipReason.NoSlot
                     : missing.HasValue ? RestockSkipReason.NoFullLot : RestockSkipReason.SourceRetainerFull;
                 var sourceKeys = sources.Select(s => s.FixedTargetKey).Distinct().Take(2).ToList();
                 var retainer = preferred ?? (sourceKeys.Count == 1 ? retainers.FirstOrDefault(r => r.Key == sourceKeys[0]) : null);
-                plans.Add(new AutoRestockPlan(itemId, hq, kind, actions, reason, retainer?.RetainerName));
+                plans.Add(new AutoRestockPlan(itemId, hq, kind, actions, reason, retainer?.RetainerName, note));
                 continue;
             }
             if (kind == AutoRestockPriceKind.Pending)
@@ -76,7 +80,7 @@ internal static class AutoRestockPlanner
                 }
             earlier.AddRange(actions);
             foreach (var action in actions) free[action.RetainerKey]--;
-            plans.Add(new AutoRestockPlan(itemId, hq, kind, actions));
+            plans.Add(new AutoRestockPlan(itemId, hq, kind, actions, LotNote: note, Minimum: entry.MinPerListing));
         }
         return plans;
     }
@@ -98,8 +102,18 @@ internal static class AutoRestockPlanner
                 continue;
             }
             var actions = plan.Actions.FindAll(a => a.RetainerKey == active.Key);
-            if (actions.RemoveAll(a => a.NeedsCrystalWithdrawal) > 0)
-                result.Add(plan with { Actions = [], SkipReason = RestockSkipReason.CrystalWithdrawalPending, RetainerName = active.RetainerName });
+            var remote = actions.Where(a => a.CrystalTransfers.Any(t => t.SourceKey != active.Key)).ToList();
+            if (remote.Count > 0)
+            {
+                actions.RemoveAll(remote.Contains);
+                var fallback = remote.Select(a => a.ForLocalCrystalVisit(active, plan.Minimum))
+                    .OfType<PlannedAction>().OrderByDescending(a => a.Quantity).FirstOrDefault();
+                if (fallback != null && !actions.Any(a => a.IsPartialCrystal)) actions.Add(fallback);
+                var available = remote.Max(a => a.Quantity - a.CrystalTransfers.Where(t => t.SourceKey != active.Key).Sum(t => t.Quantity));
+                var note = available < plan.Minimum ? RestockPlanner.MinimumReason(plan.Minimum, available) : null;
+                result.Add(plan with { Actions = [], SkipReason = RestockSkipReason.CrystalWithdrawalPending,
+                    RetainerName = active.RetainerName, LotNote = note });
+            }
             if (actions.Count > 0) result.Add(plan with { Actions = actions });
         }
         return result;

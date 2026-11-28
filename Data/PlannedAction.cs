@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 
 namespace Restocker.Data;
 
@@ -37,10 +38,28 @@ public sealed class PlannedAction
     internal DateTime? PreferredRetainerFullAtUtc { get; init; }
     internal bool StockRestock { get; init; }
     internal bool FullPlannedLot { get; init; }
-    internal bool NeedsCrystalWithdrawal => StockRestock && InventoryEntry.IsCrystal(ItemId)
-        && SourceKey != RetainerKey && !SourceKey.StartsWith("char.");
+    internal int PlannedLotSize { get; init; }
+    internal bool EnforceMinimum { get; init; }
+    internal CrystalTransfer[] CrystalTransfers { get; set; } = [];
+    internal bool NeedsCrystalWithdrawal => CrystalTransfers.Length > 0;
+    internal PlannedAction? ForLocalCrystalVisit(RetainerSnapshot seller, int minimum)
+    {
+        var local = (PlannedAction)MemberwiseClone();
+        local.Quantity -= CrystalTransfers.Where(t => t.SourceKey != seller.Key).Sum(t => t.Quantity);
+        if (local.Quantity < Math.Max(1, minimum) || FullPlannedLot && minimum == 0 && local.Quantity < PlannedLotSize)
+            return null;
+        local.CrystalTransfers = CrystalTransfers.Where(t => t.SourceKey == seller.Key).ToArray();
+        local.SourceKey = local.CrystalTransfers.FirstOrDefault()?.SourceKey ?? CharacterSnapshot.MakeKey(seller.CharacterContentId) + ".bag";
+        if (local.CrystalTransfers.Sum(t => t.Quantity) == local.Quantity) local.CrystalTransfers = [];
+        return local;
+    }
+    internal bool BelowMinimum(int minimum) => Kind == PlannedActionKind.NewListing && Quantity < minimum;
+    internal bool IsPartialCrystal => StockRestock && InventoryEntry.IsCrystal(ItemId) && Quantity < PlannedLotSize;
+    internal bool CrystalCapacityLimited { get; init; }
+    internal bool CrystalFallback { get; set; }
+    internal bool FallbackToRetainer { get; set; }
     internal bool ListsCharacterCrystals => Kind == PlannedActionKind.NewListing && InventoryEntry.IsCrystal(ItemId)
-        && (NeedsCrystalWithdrawal || SourceKey.StartsWith("char."));
+        && !FallbackToRetainer && (NeedsCrystalWithdrawal || SourceKey.StartsWith("char."));
     internal int? CharacterBeforeCrystalWithdrawal { get; set; }
     internal bool ResolveRestockPrice { get; set; }
     internal Restocker.Plan.RestockPrice? RestockPrice { get; set; }
@@ -81,3 +100,5 @@ public enum PlannedActionKind
 
     TopUp,
 }
+
+internal sealed record CrystalTransfer(string SourceKey, int Quantity);

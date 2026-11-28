@@ -9,6 +9,89 @@ namespace Restocker.Tests;
 
 public class CrystalStockTests
 {
+    [Theory]
+    [InlineData(1399, 999, 0, 2000, 601)]
+    [InlineData(2200, 999, 0, 2000, 0)]
+    [InlineData(1399, 999, 400, 1998, 999)]
+    [InlineData(9499, 1200, 9000, 1200, 0)]
+    public void One_lot_uses_character_and_only_the_required_transfer(int bag, int own, int keep, int quantity, int transfer)
+    {
+        var seller = new RetainerSnapshot { Key = "RetainerA", RetainerName = "RetainerA",
+            Inventory = [new() { ItemId = 8, Quantity = own }] };
+        var character = new CharacterSnapshot { Bag = [new() { ItemId = 8, Quantity = bag }] };
+        var plan = Assert.Single(AutoRestockPlanner.Plan(
+            [new() { ItemId = 8, PerListing = 2000, MinPerListing = 1000, Target = 2000 }],
+            [seller], character, new ListingTracker(), (_, _) => false, (_, _) => 0, (_, _) => keep));
+        var lot = Assert.Single(plan.Actions);
+        Assert.Equal(quantity, lot.Quantity);
+        Assert.Equal(transfer, lot.CrystalTransfers.Sum(t => t.Quantity));
+        Assert.Same(lot, Assert.Single(Assert.Single(AutoRestockPlanner.ForVisit([plan], seller, seller)).Actions));
+        if (transfer == 0) return;
+        var visits = RetainerVisitJob.ListingVisits([lot], seller.RetainerName, k => k).ToList();
+        Assert.Equal(new CrystalTransfer(seller.Key, transfer), visits[0].Transfer);
+        Assert.Same(lot, Assert.Single(visits[1].Actions));
+        Assert.True(lot.ListsCharacterCrystals);
+    }
+
+    [Theory]
+    [InlineData(499, 1, 1000, 0)]
+    [InlineData(499, 501, 1000, 1000)]
+    [InlineData(499, 1, 0, 500)]
+    public void Cycle_and_visit_apply_minimum_after_merging(int bag, int own, int minimum, int expected)
+    {
+        var seller = new RetainerSnapshot { Key = "RetainerA", RetainerName = "RetainerA",
+            Inventory = [new() { ItemId = 8, Quantity = own }] };
+        var character = new CharacterSnapshot { Bag = [new() { ItemId = 8, Quantity = bag }] };
+        var plans = AutoRestockPlanner.Plan(
+            [new() { ItemId = 8, Target = 2000, PerListing = 2000, MinPerListing = minimum }],
+            [seller], character, new ListingTracker(), (_, _) => false, (_, _) => 0);
+        foreach (var plan in plans.Concat(AutoRestockPlanner.ForVisit(plans, seller, seller)))
+        {
+            Assert.Equal(expected, plan.Actions.Sum(a => a.Quantity));
+            if (expected == 0) Assert.Equal(RestockPlanner.MinimumReason(minimum, bag + own), plan.LotNote);
+        }
+    }
+
+    [Theory]
+    [InlineData(999, 999)]
+    [InlineData(1000, 0)]
+    public void Merge_on_another_retainer_respects_physical_capacity_and_minimum(int minimum, int expected)
+    {
+        var a = new RetainerSnapshot { Key = "RetainerA" };
+        var b = new RetainerSnapshot { Key = "RetainerB", Inventory = [new() { ItemId = 8, Quantity = 2000 }] };
+        var character = new CharacterSnapshot { Bag = [new() { ItemId = 8, Quantity = 9300 }] };
+        var actions = RestockPlanner.Plan(8, false, 2000, 0, 2000, 10,
+            AutoRestockPlanner.Sources(8, false, [a,b], character, 9000),
+            new Dictionary<string, int> { [a.Key] = 1 }, minimum: minimum, enforceMinimum: true);
+        Assert.Equal(expected, actions.Sum(a => a.Quantity));
+        if (expected == 0) return;
+        var lot = Assert.Single(actions);
+        Assert.True(lot.CrystalCapacityLimited);
+        Assert.Equal(new CrystalTransfer(b.Key, 699), Assert.Single(lot.CrystalTransfers));
+    }
+
+    [Theory]
+    [InlineData(1399, 999, 1000, 1399, false)]
+    [InlineData(500, 1200, 1000, 1200, true)]
+    [InlineData(500, 999, 1000, 0, false)]
+    [InlineData(1399, 999, 2000, 0, false)]
+    public void Failed_transfer_uses_a_legal_direct_source(int bag, int own, int required, int quantity, bool onRetainer)
+        => Assert.Equal((quantity, onRetainer), CrystalLot.DirectFallback(2000, bag, own, required));
+
+    [Fact]
+    public void Multiple_lots_share_balances_and_leave_at_most_one_partial()
+    {
+        var actions = RestockPlanner.Plan(8, false, 6000, 0, 2000, 10,
+            [new("char.1.bag", null, 3399), new("RetainerA", "RetainerA", 1500),
+             new("RetainerB", "RetainerB", 301)], new Dictionary<string, int> { ["RetainerA"] = 3 },
+             minimum: 1000, enforceMinimum: true);
+        Assert.Equal(new[] { 2000, 2000, 1200 }, actions.Select(a => a.Quantity));
+        Assert.Empty(actions[0].CrystalTransfers);
+        Assert.Equal(new CrystalTransfer("RetainerA", 601), Assert.Single(actions[1].CrystalTransfers));
+        Assert.Equal(new[] { new CrystalTransfer("RetainerA", 899), new CrystalTransfer("RetainerB", 301) },
+            actions[2].CrystalTransfers);
+    }
+
     [Fact]
     public void Captured_crystal_balances_share_the_cost_of_the_remaining_lot()
     {
@@ -51,8 +134,8 @@ public class CrystalStockTests
     }
 
     [Theory]
-    [InlineData(20000, 9000, 1050)]
-    [InlineData(6500, 6500, 2500)]
+    [InlineData(20000, 9999, 51)]
+    [InlineData(6500, 6500, 3550)]
     public void Crystal_listings_respect_the_cap_per_listing_and_total_target(int perListing, int first, int second)
     {
         var retainer = new RetainerSnapshot { Key = "RetainerA", Inventory =
@@ -65,7 +148,8 @@ public class CrystalStockTests
         Assert.Equal(first, actions[0].Quantity);
         Assert.Equal(second, actions[1].Quantity);
         Assert.Equal(10050, actions.Sum(a => a.Quantity));
-        Assert.Equal("char.1.bag", actions[0].SourceKey);
+        Assert.Equal(perListing > 9999 ? retainer.Key : "char.1.bag", actions[0].SourceKey);
+        Assert.DoesNotContain(actions, a => a.NeedsCrystalWithdrawal);
     }
 
     [Theory]

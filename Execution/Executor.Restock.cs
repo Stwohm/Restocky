@@ -21,6 +21,26 @@ public sealed unsafe partial class Executor
 
     private readonly HashSet<(uint ItemId, bool IsHq)> reportedRestockBaits = new();
 
+    private int? AvailableBelowMinimum(PlannedAction action, int minimum)
+    {
+        if (!action.EnforceMinimum || minimum <= 0) return null;
+        if (action.Quantity < minimum) return action.Quantity;
+        var im = InventoryManager.Instance();
+        if (im == null) return null;
+        int? available = null;
+        var allowance = LiveCharacterAllowance(im, action);
+        foreach (var type in ListingSourceContainers(action))
+        {
+            var container = im->GetInventoryContainer(type);
+            if (container == null || !container->IsLoaded) continue;
+            var largest = ReadTopUpStacks(im, [type], action).Values.DefaultIfEmpty().Max();
+            if (CharBagContainers.Contains(type) || type == InventoryType.Crystals)
+                largest = Math.Min(largest, allowance);
+            available = Math.Max(available ?? 0, largest);
+        }
+        return available < minimum ? available : null;
+    }
+
     private bool TryPriceRestock(PlannedAction action)
     {
         var key = (action.ItemId, action.IsHQ);
@@ -207,6 +227,7 @@ public sealed unsafe partial class Executor
         }
         else
         {
+            if (action.IsPartialCrystal) completedPartialCrystals.Add(key);
             if (restockBaits.TryGetValue(key, out var bait))
             {
                 // The new listing is priced above the bait: offer the match here, as the reprice plan does.
@@ -244,11 +265,13 @@ public sealed unsafe partial class Executor
     {
         if (reason == RestockSkipReason.CrystalWithdrawalFailed && withdrawalFailures.TryGetValue(action, out var failure))
             return failure;
+        if (reason == RestockSkipReason.BelowMinimum)
+            return RestockPlanner.MinimumReason(configuration.MinimumFor(action.ItemId, action.IsHQ), availableBelowMinimum);
         var detail = reason == RestockSkipReason.PriceUnavailable
             ? Strings.AutoRestockPriceLabel(restockPrices[(action.ItemId, action.IsHQ)].Kind)
             : Strings.RestockSkipLabel(reason);
         if (!confirmedWithdrawals.Contains(action)) return detail;
-        return $"{detail} · {CrystalSourceName(action.SourceKey)} → {Strings.StockBag} ×{action.Quantity:N0}";
+        return detail + " · " + string.Join(", ", action.CrystalTransfers.Select(t => $"{CrystalSourceName(t.SourceKey)} → {Strings.StockBag} ×{t.Quantity:N0}"));
     }
 
     private static string RestockedMessage(uint itemId, bool isHq, int quantity, RestockPrice price)

@@ -358,6 +358,7 @@ public sealed unsafe partial class Executor : IDisposable
             && configuration.LowStock.Any(e => e.AllowsAutoRestock);
         autoRestockPass = false;
         confirmedWithdrawals.Clear();
+        completedPartialCrystals.Clear();
         withdrawalFailures.Clear();
         pendingTopUp = null;
         unconfirmedTopUpItems.Clear();
@@ -577,7 +578,7 @@ public sealed unsafe partial class Executor : IDisposable
         var awaitingListing = State == ExecutionState.AwaitingNewListing && pendingListingSlot >= 0;
         if (State == ExecutionState.WithdrawingCrystals)
         {
-            FinishCrystalWithdrawal(reason);
+            FinishCrystalWithdrawal(reason, allowFallback: false);
             var transfer = CurrentJob.Withdrawal!;
             var detail = withdrawalFailures[transfer];
             ChatEvents.Add(new(ChatCategory.Problems, detail, transfer.ItemId, transfer.IsHQ, CurrentJob.RetainerName));
@@ -1311,7 +1312,7 @@ public sealed unsafe partial class Executor : IDisposable
                 // server 側でアイテム移動と出品が同時にコミットされる。
                 {
                     var sellList = AddonHelper.GetVisible("RetainerSellList");
-                    if (action.NeedsCrystalWithdrawal && !confirmedWithdrawals.Contains(action))
+                    if (action.NeedsCrystalWithdrawal && !confirmedWithdrawals.Contains(action) && !action.CrystalFallback)
                     {
                         CompleteListing(RestockSkipReason.CrystalWithdrawalFailed);
                         return;
@@ -1326,6 +1327,17 @@ public sealed unsafe partial class Executor : IDisposable
                     }
                     if (action.StockRestock && (AddonHelper.IsOpen("RetainerSell") || AddonHelper.IsOpen("ItemSearchResult")
                         || AddonHelper.IsOpen("ContextMenu")))
+                    {
+                        CompleteListing(RestockSkipReason.Unavailable);
+                        return;
+                    }
+                    if (AvailableBelowMinimum(action, configuration.MinimumFor(action.ItemId, action.IsHQ)) is int available)
+                    {
+                        availableBelowMinimum = available;
+                        CompleteListing(RestockSkipReason.BelowMinimum);
+                        return;
+                    }
+                    if (action.IsPartialCrystal && completedPartialCrystals.Contains((action.ItemId, action.IsHQ)))
                     {
                         CompleteListing(RestockSkipReason.Unavailable);
                         return;
@@ -1655,7 +1667,7 @@ public sealed unsafe partial class Executor : IDisposable
         var market = im->GetInventoryContainer(InventoryType.RetainerMarket);
         if (market == null || (action.StockRestock && !market->IsLoaded)) return false;
         if (action.FullPlannedLot && !configuration.SlotPlans.Rows(action.RetainerKey)
-                .Any(row => row.Matches(action.ItemId, action.IsHQ) && row.PerListing == action.Quantity))
+                .Any(row => row.Matches(action.ItemId, action.IsHQ) && row.PerListing == action.PlannedLotSize && (action.Quantity == row.PerListing || configuration.MinimumFor(action.ItemId, action.IsHQ) > 0)))
             return false;
         var dstSlot = -1;
         if (configuration.SlotPlans.ContainsKey(action.RetainerKey))
@@ -1696,7 +1708,9 @@ public sealed unsafe partial class Executor : IDisposable
         {
             var characterSource = CharBagContainers.Contains(t) || t == InventoryType.Crystals;
             var quantity = characterSource ? Math.Min(action.Quantity, allowance) : action.Quantity;
-            if (quantity <= 0 || ((listingRetried || action.FullPlannedLot) && quantity != action.Quantity)) continue;
+            if (quantity < (action.EnforceMinimum ? Math.Max(1, configuration.MinimumFor(action.ItemId, action.IsHQ)) : 1)
+                || ((listingRetried || action.FullPlannedLot || action.StockRestock && InventoryEntry.IsCrystal(action.ItemId)
+                    || configuration.MinimumFor(action.ItemId, action.IsHQ) > 0) && quantity != action.Quantity)) continue;
             var c = im->GetInventoryContainer(t);
             if (c == null || !c->IsLoaded) continue;
             for (var i = 0; i < c->Size; i++)
@@ -2341,12 +2355,7 @@ public sealed unsafe partial class Executor : IDisposable
             }
             catch (Exception ex) { log.Warning(ex, "[Restocker] auto-restock snapshot capture failed"); }
         }
-        if (autoRetainerKey != null && TryQueueAutoRestock())
-        {
-            State = CurrentJob.NeedsSaddleStaging ? ExecutionState.PreStagingSaddle : ExecutionState.PerformingAction;
-            Throttle();
-            return;
-        }
+        if (autoRetainerKey != null) TryQueueAutoRestock();
         if (addon == null)
         {
             // 既に閉じている = OK
@@ -2381,6 +2390,15 @@ public sealed unsafe partial class Executor : IDisposable
         if (SelectStringHelper.HasEntry(AddonText.IsQuitEntry))
         {
             waitingSince = null;
+            if (jobCursor + 1 < jobs.Count && jobs[jobCursor + 1].RetainerName == CurrentJob.RetainerName
+                && (autoRetainerKey != null || CurrentJob.Withdrawal != null || jobs[jobCursor + 1].Withdrawal != null))
+            {
+                FinishVisit();
+                jobCursor++;
+                State = ExecutionState.AwaitingSelectString;
+                Throttle();
+                return;
+            }
             State = ExecutionState.DismissingRetainer;
             TryOpenSaleHistory();
             Throttle();
@@ -2547,11 +2565,11 @@ public sealed unsafe partial class Executor : IDisposable
         var plans = AutoRestockPlanner.Plan(configuration.LowStock, retainers, character,
             Plugin.Instance.Tracker.Tracker, configuration.IsHeld, AutoRestockFloor, configuration.KeepFor, configuration.SlotPlans);
         if (active != null) plans = AutoRestockPlanner.ForVisit(plans, active, retainers.First());
-        foreach (var plan in plans.Where(p => p.Actions.Count == 0))
+        foreach (var plan in plans.Where(p => p.Actions.Count == 0 || p.LotNote != null))
         {
             var message = string.Format(Strings.AutoRestockSkipped, AutoRestockItemName(plan.ItemId, plan.IsHq),
-                plan.SkipReason == RestockSkipReason.None ? Strings.AutoRestockPriceLabel(plan.PriceKind)
-                    : Strings.RestockSkipLabel(plan.SkipReason));
+                plan.LotNote ?? (plan.SkipReason == RestockSkipReason.None ? Strings.AutoRestockPriceLabel(plan.PriceKind)
+                    : Strings.RestockSkipLabel(plan.SkipReason)));
             ChatEvents.Add(new(ChatCategory.Skipped, message));
             RunHistory?.Add(new RunEntry(plan.RetainerName ?? string.Empty, RunEntryKind.RestockSkipped, message));
         }
@@ -2561,14 +2579,6 @@ public sealed unsafe partial class Executor : IDisposable
         PrintPreferredRetainerFallbacks(listings);
         TotalActions += listings.Count;
         autoRestockPass = true;
-        if (active != null)
-        {
-            CurrentJob.Actions.AddRange(listings);
-            foreach (var action in listings) currentJobActions.Enqueue(action);
-            var work = runEta!.WorkFor(CurrentJob);
-            runEta.SetWork(CurrentJob, work with { Listings = work.Listings + listings.Count }, runClock.Elapsed, discovered: true);
-            return true;
-        }
 
         foreach (var group in listings.GroupBy(a => a.RetainerKey))
         {
@@ -2599,6 +2609,8 @@ public sealed unsafe partial class Executor : IDisposable
 
     private long AutoRestockFloor(uint itemId, bool hq) => configuration.EffectiveFloorFor(itemId, hq, costLedger).Price;
 
+    private int availableBelowMinimum;
+    private readonly HashSet<(uint, bool)> completedPartialCrystals = [];
     private bool CanAutoRestock(PlannedAction action) => configuration.AutoRestockDuringCycle
         && configuration.LowStock.Find(e => e.ItemId == action.ItemId && e.IsHq == action.IsHQ)
             ?.AllowsAutoRestock == true

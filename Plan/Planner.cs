@@ -150,6 +150,8 @@ public static class Planner
                 ItemId = itemId,
                 IsHQ = isHQ,
                 Quantity = qtyPer,
+                    CrystalTransfers = stockRestock && InventoryEntry.IsCrystal(itemId) && sourceKey != targetRetainer.Key
+                        ? [new(sourceKey, qtyPer)] : [],
                 UnitPrice = unitPrice,
             });
             remaining -= qtyPer;
@@ -166,6 +168,8 @@ public static class Planner
                 ItemId = itemId,
                 IsHQ = isHQ,
                 Quantity = remaining,
+                    CrystalTransfers = stockRestock && InventoryEntry.IsCrystal(itemId) && sourceKey != targetRetainer.Key
+                        ? [new(sourceKey, remaining)] : [],
                 UnitPrice = unitPrice,
             });
         }

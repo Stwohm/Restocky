@@ -93,8 +93,11 @@ public sealed class ConfirmDialog
             {
                 var name = sheet.TryGetRow(a.ItemId, out var row) ? row.Name.ExtractText() : $"#{a.ItemId}";
                 if (a.IsHQ) name += " (HQ)";
-                if (a.NeedsCrystalWithdrawal && Plugin.Configuration.Snapshots.TryGetValue(a.SourceKey, out var source))
-                    ImGui.TextWrapped(Strings.CrystalTransferPlan(source.RetainerName, a.Quantity, retainerName));
+                if (a.CrystalCapacityLimited) name += " (character crystal capacity limits transfer)";
+                if (a.BelowMinimum(Plugin.Configuration.MinimumFor(a.ItemId, a.IsHQ))) name += " (below minimum lot)";
+                foreach (var transfer in a.CrystalTransfers)
+                    if (Plugin.Configuration.Snapshots.TryGetValue(transfer.SourceKey, out var source))
+                        ImGui.TextWrapped(Strings.CrystalTransferPlan(source.RetainerName, transfer.Quantity, retainerName));
                 if (a.Kind == PlannedActionKind.Reprice)
                 {
                     ImGui.BulletText($"{name} #{a.ListingIndex} → {a.UnitPrice:N0} g");

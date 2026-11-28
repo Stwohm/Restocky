@@ -6,6 +6,7 @@ using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using Restocker.Common;
 using Restocker.Data;
 using Restocker.Plan;
+using Restocker.Localization;
 
 namespace Restocker.Execution;
 
@@ -36,12 +37,19 @@ public sealed unsafe partial class Executor
     private void StartCrystalWithdrawal()
     {
         var action = CurrentJob.Withdrawal!;
+        if (withdrawalFailures.ContainsKey(action))
+        {
+            waitingSince = null;
+            State = ExecutionState.AwaitingSelectStringAfterSell;
+            Throttle();
+            return;
+        }
         if (unconfirmedTopUpItems.Contains((action.ItemId, action.IsHQ)))
         {
             FinishCrystalWithdrawal("previous inventory movement unconfirmed");
             return;
         }
-        if (ActiveRetainerKey() != action.SourceKey || (autoRestockPass && !CanAutoRestock(action)))
+        if (ActiveRetainerKey() != CurrentJob.Transfer!.SourceKey || (autoRestockPass && !CanAutoRestock(action)))
         {
             FinishCrystalWithdrawal("source retainer or restock settings changed");
             return;
@@ -68,7 +76,7 @@ public sealed unsafe partial class Executor
     private void TickCrystalWithdrawal()
     {
         var action = CurrentJob.Withdrawal!;
-        if (ActiveRetainerKey() != action.SourceKey || DateTime.UtcNow >= withdrawalDeadline)
+        if (ActiveRetainerKey() != CurrentJob.Transfer!.SourceKey || DateTime.UtcNow >= withdrawalDeadline)
         {
             FinishCrystalWithdrawal($"withdrawal unconfirmed at {withdrawalStep}");
             return;
@@ -84,14 +92,14 @@ public sealed unsafe partial class Executor
         if (retainer == null || !retainer->IsLoaded || player == null || !player->IsLoaded) return;
         var source = CrystalBalance(retainer, action.ItemId, out var slot);
         var bag = CrystalBalance(player, action.ItemId, out _);
-        var qty = action.Quantity;
+        var qty = CurrentJob.Transfer!.Quantity;
         // A single crystal can transfer immediately without displaying InputNumeric.
         if (withdrawalStep == WithdrawalStep.Readback ||
             (withdrawalStep == WithdrawalStep.Quantity && beforeSource == 1 && !AddonHelper.IsOpen("InputNumeric")
                 && source == 0))
         {
             if (source == beforeSource - qty && bag == beforeCharacter + qty &&
-                Plugin.Instance.RetainerWatcher.RefreshCrystalWithdrawal(action.SourceKey, action.ItemId, source, bag))
+                Plugin.Instance.RetainerWatcher.RefreshCrystalWithdrawal(CurrentJob.Transfer!.SourceKey, action.ItemId, source, bag))
                 FinishCrystalWithdrawal(null);
             return;
         }
@@ -137,21 +145,53 @@ public sealed unsafe partial class Executor
         return 0;
     }
 
-    private void FinishCrystalWithdrawal(string? error)
+    private void TryCrystalFallback(PlannedAction action, string error)
+    {
+        var im = InventoryManager.Instance();
+        if (im == null) return;
+        var character = im->GetInventoryContainer(InventoryType.Crystals);
+        if (character == null || !character->IsLoaded) return;
+        var bag = Math.Min(CrystalBalance(character, action.ItemId, out _), LiveCharacterAllowance(im, action));
+        var own = im->GetInventoryContainer(InventoryType.RetainerCrystals);
+        var local = ActiveRetainerKey() == action.RetainerKey && own != null && own->IsLoaded
+            ? CrystalBalance(own, action.ItemId, out _) : 0;
+        var minimum = configuration.MinimumFor(action.ItemId, action.IsHQ);
+        // An automatic fallback must respect the minimum. Manual confirmation only
+        // covers a below-minimum sale if that row was already flagged.
+        var required = action.FullPlannedLot && minimum == 0 ? action.PlannedLotSize
+            : action.EnforceMinimum || !action.BelowMinimum(minimum) ? Math.Max(1, minimum) : 1;
+        var (quantity, onRetainer) = CrystalLot.DirectFallback(action.Quantity, bag, local, required);
+        if (quantity == 0)
+        {
+            var available = Math.Max(bag, local);
+            if (available < minimum) withdrawalFailures[action] += " · " + RestockPlanner.MinimumReason(minimum, available);
+            return;
+        }
+        action.CrystalFallback = true;
+        action.FallbackToRetainer = onRetainer;
+        action.Quantity = quantity;
+        var detail = $"{error} · listing {quantity:N0} directly from " + (action.FallbackToRetainer ? CurrentJob.RetainerName : Strings.StockBag);
+        ChatEvents.Add(new(ChatCategory.Problems, detail, action.ItemId, action.IsHQ, CurrentJob.RetainerName));
+        RunHistory?.Add(new RunEntry(CurrentJob.RetainerName, RunEntryKind.RestockSkipped, detail));
+    }
+
+    private void FinishCrystalWithdrawal(string? error, bool allowFallback = true)
     {
         var action = CurrentJob.Withdrawal!;
         if (error == null)
         {
-            confirmedWithdrawals.Add(action);
-            action.CharacterBeforeCrystalWithdrawal = beforeCharacter;
+            if (CurrentJob.Transfer == action.CrystalTransfers[^1]) confirmedWithdrawals.Add(action);
+            action.CharacterBeforeCrystalWithdrawal ??= beforeCharacter;
         }
         else
         {
             withdrawalFailures[action] = $"{CurrentJob.RetainerName}: {error}";
             if (State == ExecutionState.WithdrawingCrystals && withdrawalStep is WithdrawalStep.Quantity or WithdrawalStep.Readback)
                 unconfirmedTopUpItems.Add((action.ItemId, action.IsHQ));
+            else if (allowFallback && !action.CrystalFallback && !unconfirmedTopUpItems.Contains((action.ItemId, action.IsHQ)))
+                TryCrystalFallback(action, error);
         }
-        if (State == ExecutionState.WithdrawingCrystals && ActiveRetainerKey() == action.SourceKey)
+        if (State == ExecutionState.WithdrawingCrystals && ActiveRetainerKey() == CurrentJob.Transfer!.SourceKey)
         {
             var numeric = AddonHelper.GetVisible("InputNumeric");
             if (numeric != null && withdrawalStep == WithdrawalStep.Quantity) numeric->Close(true);

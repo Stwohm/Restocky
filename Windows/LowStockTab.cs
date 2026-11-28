@@ -427,9 +427,10 @@ public sealed partial class LowStockTab
         ListTab.DrawKeep(configuration, e.ItemId, e.IsHq, "Keep in inventory");
         var per = e.PerListing;
         ImGui.BeginDisabled(plannedTarget > 0);
-        if (ImGui.InputInt(Strings.StockPerListing, ref per, 0)) { e.PerListing = Math.Max(0, per); configuration.Save(); }
+        if (ImGui.InputInt(Strings.StockPerListing, ref per, 0)) { e.PerListing = per <= 0 ? 0 : Math.Max(e.MinPerListing, per); configuration.Save(); }
         if (ImGui.IsItemHovered()) ImGui.SetTooltip($"0 = same as your current listings ({service.PerListing(e):N0})");
         ImGui.EndDisabled();
+        DrawMinimum(e, plannedTarget > 0 ? int.MaxValue : service.PerListing(e));
         DrawPricing(e, autoPrice, bellOpen);
         ImGui.Separator();
         var note = e.Note ?? string.Empty;
@@ -446,6 +447,15 @@ public sealed partial class LowStockTab
         ImGui.EndDisabled();
         if (assigned && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip("Remove this item's plan rows first.");
         return remove;
+    }
+
+    private void DrawMinimum(LowStockEntry entry, int lot)
+    {
+        var minimum = entry.MinPerListing;
+        if (!ImGui.InputInt("Min per listing", ref minimum, 0)) return;
+        var limit = configuration.MinimumLimit(entry.ItemId, entry.IsHq, lot);
+        entry.MinPerListing = Math.Clamp(minimum, 0, Math.Max(0, limit));
+        configuration.Save();
     }
 
     private void DrawPricing(LowStockEntry e, bool autoPrice, bool bellOpen)
@@ -628,9 +638,12 @@ public sealed partial class LowStockTab
             var key = (entry.ItemId, entry.IsHq);
             var market = service.ListedUnits(entry.ItemId, entry.IsHq) == 0;
             var price = market ? default : restockPrice.TryGetValue(key, out var chosen) ? chosen : service.PriceForRestock(entry);
+            int? rejected = null;
             var actions = service.PlanRestock(entry, entry.Target,
                 market ? 1 : price.UnitPrice, allowTopUps: !market && !fillOnly, freeSlots: free,
-                earlier: earlier, fillOnly: fillOnly, fillRetainer: seller);
+                earlier: earlier, fillOnly: fillOnly, fillRetainer: seller, belowMinimum: n => rejected = Math.Max(rejected ?? 0, n));
+            if (rejected.HasValue && (actions.Count == 0 || rejected > 0))
+                Plugin.ChatPrint($"{ItemName(entry.ItemId)} · {RestockPlanner.MinimumReason(entry.MinPerListing, rejected.Value)}");
             earlier.AddRange(actions);
             if (market) SetMarketPricing(actions);
             else SetRowPrice(actions, price);

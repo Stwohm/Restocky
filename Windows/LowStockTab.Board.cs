@@ -14,6 +14,7 @@ namespace Restocker.Windows;
 public sealed partial class LowStockTab
 {
     private (uint Id, bool Hq)? focusedItem;
+    private int? editedMinimum;
     private DateTime nextBoardRefresh;
     private ulong boardCharacter;
     private RetainerSnapshot[] boardRoster = [];
@@ -155,13 +156,14 @@ public sealed partial class LowStockTab
 
     private void OpenSlot(BoardSlot cell)
     {
+        editedMinimum = null;
         draft = cell.Plan ?? new(0, false, 1, 1);
         planSearch = "";
         planError = null;
         ImGui.OpenPopup("Edit slot");
     }
 
-    private void SaveSlot(RetainerSnapshot seller, int index, SlotPlanRow? choice, bool close = true)
+    private void SaveSlot(RetainerSnapshot seller, int index, SlotPlanRow? choice, bool close = true, int? minimum = null)
     {
         if (choice != null && Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>().TryGetRow(choice.ItemId, out var item)
             && choice.PerListing > RetainerWatcher.ResolveMaxListingStack(item))
@@ -169,9 +171,23 @@ public sealed partial class LowStockTab
             planError = "Quantity exceeds this item's listing limit.";
             return;
         }
+        if (choice != null && (minimum ?? configuration.MinimumFor(choice.ItemId, choice.IsHq)) >
+            configuration.MinimumLimit(choice.ItemId, choice.IsHq, choice.PerListing, seller.Key))
+        {
+            planError = "The minimum must fit every listing size for this item and quality.";
+            return;
+        }
         if (!configuration.SlotPlans.TryEditSlot(seller, index, choice, out planError)) return;
-        if (choice != null && !boardSettings.ContainsKey((choice.ItemId, choice.IsHq)))
-            configuration.LowStock.Add(new() { ItemId = choice.ItemId, IsHq = choice.IsHq });
+        if (choice != null)
+        {
+            var entry = configuration.LowStock.Find(e => e.ItemId == choice.ItemId && e.IsHq == choice.IsHq);
+            if (entry == null)
+            {
+                entry = new() { ItemId = choice.ItemId, IsHq = choice.IsHq };
+                configuration.LowStock.Add(entry);
+            }
+            if (minimum.HasValue) entry.MinPerListing = minimum.Value;
+        }
         configuration.Save();
         nextBoardRefresh = DateTime.MinValue;
         if (close) ImGui.CloseCurrentPopup();
@@ -209,6 +225,7 @@ public sealed partial class LowStockTab
                     if (ImGui.Selectable($"{name} · Available {stock}##{entry.ItemId}-{entry.IsHq}",
                         draft.Matches(entry.ItemId, entry.IsHq), ImGuiSelectableFlags.DontClosePopups))
                     {
+                        editedMinimum = null;
                         draft = configuration.SlotPlans.Rows(seller.Key).FirstOrDefault(r => r.Matches(entry.ItemId, entry.IsHq))
                             ?? new(entry.ItemId, entry.IsHq, 1, service.PerListing(entry));
                         SaveSlot(seller, cell.Index, draft, close: false);
@@ -222,8 +239,10 @@ public sealed partial class LowStockTab
             ImGui.TextUnformatted(ItemName(draft.ItemId) + (draft.IsHq ? " HQ" : ""));
             var qty = draft.PerListing;
             if (ImGui.InputInt("Units per listing", ref qty)) draft = draft with { PerListing = qty };
-            ImGui.TextDisabled("Applies to all slots for this item on this retainer.");
-            if (ImGui.Button("Save quantity")) SaveSlot(seller, cell.Index, draft);
+            var minimum = editedMinimum ?? configuration.MinimumFor(draft.ItemId, draft.IsHq);
+            if (ImGui.InputInt("Min per listing", ref minimum, 0)) editedMinimum = Math.Max(0, minimum);
+            ImGui.TextDisabled("Listing size applies to this retainer. The minimum applies to this item and quality on all retainers.");
+            if (ImGui.Button("Save quantity")) SaveSlot(seller, cell.Index, draft, minimum: editedMinimum);
         }
         if (cell.Plan != null && ImGui.SmallButton("Remove from this slot")) SaveSlot(seller, cell.Index, null);
         if (planError != null) ImGui.TextColored(new Vector4(1, .4f, .37f, 1), planError);

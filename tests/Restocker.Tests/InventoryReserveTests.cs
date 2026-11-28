@@ -35,6 +35,16 @@ public sealed class InventoryReserveTests
         config.SetKeep(Ore, true, -1);
         Assert.Empty(config.InventoryReserves);
         Assert.Empty(config.LowStock);
+        var legacy = JsonSerializer.Deserialize<LowStockEntry>("{}")!;
+        Assert.Equal(0, legacy.MinPerListing);
+        config.LowStock.Add(new() { ItemId = Ore, IsHq = true, PerListing = 20, MinPerListing = 10 });
+        config = JsonSerializer.Deserialize<StockTrackingConfiguration>(JsonSerializer.Serialize(config))!;
+        config.SlotPlans["RetainerA"] = [new(Ore, true, 1, 12)];
+        config.SlotPlans["RetainerB"] = [new(Ore, true, 1, 15)];
+        Assert.Equal(12, config.MinimumLimit(Ore, true, 20));
+        Assert.Equal(15, config.MinimumLimit(Ore, true, 20, "RetainerA"));
+        Assert.Equal(10, config.MinimumFor(Ore, true));
+        Assert.Equal(0, config.MinimumFor(Ore, false));
     }
 
     [Fact]
@@ -114,9 +124,9 @@ public sealed class InventoryReserveTests
         var plan = AutoRestockPlanner.Plan([entry], [a, b], ch, new ListingTracker(),
             (_, _) => false, (_, _) => 0, (_, _) => 1000);
         var actions = Assert.Single(plan).Actions;
-        Assert.Equal(20, actions.Single(x => x.SourceKey.StartsWith("char.")).Quantity);
-        Assert.Equal(25, actions.Single(x => x.SourceKey == a.Key).Quantity);
-        Assert.Equal(50, actions.Single(x => x.NeedsCrystalWithdrawal).Quantity);
+        var lot = Assert.Single(actions);
+        Assert.Equal(95, lot.Quantity);
+        Assert.Equal(new[] { new CrystalTransfer(a.Key, 25), new CrystalTransfer(b.Key, 50) }, lot.CrystalTransfers);
         Assert.Equal(45, AutoRestockPlanner.ForVisit(plan, a, a).SelectMany(p => p.Actions).Sum(x => x.Quantity));
         Assert.Equal(50, InventoryReserve.AfterTransfer(1050, 1000, 1000));
         Assert.Equal(50, InventoryReserve.AfterTransfer(150, 1000, 100));

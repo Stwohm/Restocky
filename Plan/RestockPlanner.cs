@@ -50,6 +50,7 @@ public sealed class LowStockEntry
 
     /// <summary>Units per new listing; 0 = same as the existing listings (fallback 1).</summary>
     public int PerListing { get; set; }
+    public int MinPerListing { get; set; }
 
     /// <summary>Price for new listings; 0 = our current listing price, else market lowest - undercut.</summary>
     public long Price { get; set; }
@@ -98,7 +99,7 @@ public static class RestockPlanner
         string? sellOn = null,
         IReadOnlyCollection<RetainerSnapshot>? retainers = null, SlotPlans? plans = null,
         IReadOnlyList<PlannedAction>? earlier = null, bool fillOnly = false, string? fillRetainer = null,
-        bool fullPlannedLots = false)
+        bool fullPlannedLots = false, int minimum = 0, bool enforceMinimum = false, Action<int>? belowMinimum = null)
     {
         var preferred = preferredRetainers ?? Array.Empty<string>();
         var result = new List<PlannedAction>();
@@ -126,13 +127,17 @@ public static class RestockPlanner
 
         bool HasRoom(string key) => free.TryGetValue(key, out var n) && n > 0;
 
-        int LotSize(int index, string target)
+        int LotSize(int index)
         {
             var src = sources[index];
             var limit = Math.Min(src.MaxPerListing, InventoryEntry.ListingLimit(itemId, int.MaxValue));
-            if (InventoryEntry.IsCrystal(itemId) && src.FixedTargetKey != null && src.FixedTargetKey != target)
-                limit = Math.Min(limit, src.CrystalWithdrawalRoom - unsoldBag);
             return Math.Min(Math.Min(perListing, limit), Math.Min(need, remaining[index]));
+        }
+
+        int Required() => enforceMinimum && minimum > 0 ? minimum : fullPlannedLots && minimum == 0 ? perListing : 1;
+        void Reject(int quantity)
+        {
+            if (enforceMinimum && quantity < minimum) belowMinimum?.Invoke(quantity);
         }
 
         void AddListings(int index, string? forcedTarget, bool oneLot = false)
@@ -145,8 +150,8 @@ public static class RestockPlanner
                     ?? free.Where(p => p.Value > 0).OrderByDescending(p => p.Value).Select(p => p.Key).FirstOrDefault();
                 if (target == null || !HasRoom(target)) break;
 
-                var qty = LotSize(index, target);
-                if (qty <= 0) break;
+                var qty = LotSize(index);
+                if (qty < Required()) { Reject(qty); break; }
                 result.Add(new PlannedAction
                 {
                     Kind = PlannedActionKind.NewListing,
@@ -160,16 +165,54 @@ public static class RestockPlanner
                     PreferredRetainerFullAtUtc = target != fullSnapshot?.Key ? fullSnapshot?.LastRefreshedUtc : null,
                     StockRestock = true,
                     FullPlannedLot = fullPlannedLots,
+                    PlannedLotSize = perListing,
+                    EnforceMinimum = enforceMinimum,
                 });
                 free[target]--;
                 need -= qty;
                 remaining[index] -= qty;
-                if (InventoryEntry.IsCrystal(itemId) && src.SourceKey.EndsWith(".bag")) unsoldBag -= qty;
                 if (oneLot) break;
             }
         }
 
         var indices = Enumerable.Range(0, sources.Count);
+        if (sources.Count == 0 && free.Values.Any(n => n > 0)) Reject(0);
+        var partialCrystalLot = false;
+        void CrystalListings(string target, bool allowPartial)
+        {
+            var bag = indices.FirstOrDefault(i => sources[i].SourceKey.EndsWith(".bag"), -1);
+            var donors = indices.Where(i => sources[i].FixedTargetKey != null)
+                .OrderByDescending(i => sources[i].FixedTargetKey == target).ToArray();
+            while (need > 0 && HasRoom(target))
+            {
+                var size = Math.Min(perListing, InventoryEntry.CrystalCapacity);
+                var wanted = Math.Min(size, need);
+                var lot = CrystalLot.Allocate(target, wanted, bag, unsoldBag, donors, sources, remaining);
+                var quantity = lot.Quantity;
+                if (quantity < size && !allowPartial) break;
+                if (quantity < Required()) { Reject(quantity); break; }
+                if (quantity < size && partialCrystalLot) break;
+                if (quantity < size) partialCrystalLot = true;
+                unsoldBag -= lot.BagUnits;
+                if (bag >= 0) remaining[bag] -= lot.BagUnits;
+                if (lot.DirectRetainer) remaining[lot.Source] -= quantity;
+                foreach (var (index, take) in lot.Transfers) remaining[index] -= take;
+                result.Add(new PlannedAction
+                {
+                    Kind = PlannedActionKind.NewListing, ItemId = itemId, IsHQ = isHq,
+                    RetainerKey = target, SourceKey = sources[lot.Source].SourceKey,
+                    Quantity = quantity, UnitPrice = unitPrice, StockRestock = true,
+                    CrystalCapacityLimited = lot.CapacityLimited,
+                    CrystalTransfers = lot.Transfers.Select(t => new CrystalTransfer(sources[t.Index].SourceKey, t.Quantity)).ToArray(),
+                    FullPlannedLot = fullPlannedLots, PlannedLotSize = perListing, EnforceMinimum = enforceMinimum,
+                    PreferredRetainerFallback = target == firstChoice ? null : sellOn ?? fullSnapshot?.RetainerName,
+                    PreferredRetainerFullAtUtc = target != fullSnapshot?.Key ? fullSnapshot?.LastRefreshedUtc : null,
+                });
+                free[target]--;
+                need -= quantity;
+            }
+        }
+
         if (retainers?.FirstOrDefault() is { } owner && plans != null && plans.ForCharacter(owner.CharacterContentId).Any())
         {
             var overflow = new Dictionary<string, int>();
@@ -182,6 +225,7 @@ public static class RestockPlanner
                 firstChoice = null;
                 fullSnapshot = null;
             }
+            var crystalRows = new List<(string Target, int Size)>();
             foreach (var seller in retainers)
             {
                 var layout = plans.Layout(seller, earlier);
@@ -192,24 +236,33 @@ public static class RestockPlanner
                 if (row == null || fillRetainer != null && seller.Key != fillRetainer) continue;
                 free[seller.Key] = readable ? Math.Min(capacity, layout.ReservedFor(itemId, isHq)) : 0;
                 perListing = row.PerListing;
-                var crystal = InventoryEntry.IsCrystal(itemId);
+                if (InventoryEntry.IsCrystal(itemId))
+                {
+                    crystalRows.Add((seller.Key, perListing));
+                    CrystalListings(seller.Key, allowPartial: false);
+                    continue;
+                }
                 int SourceOrder(int index)
                 {
                     var source = sources[index];
-                    if (crystal && source.SourceKey.EndsWith(".bag")) return 0;
                     if (source.FixedTargetKey == seller.Key) return 1;
                     if (source.SourceKey.EndsWith(".bag")) return 2;
                     return 3;
                 }
                 var eligible = indices.Where(i => sources[i].FixedTargetKey == seller.Key
-                    || sources[i].FixedTargetKey == null || crystal).ToArray();
+                    || sources[i].FixedTargetKey == null).ToArray();
                 while (need > 0 && HasRoom(seller.Key))
                 {
-                    var next = eligible.Where(i => LotSize(i, seller.Key) >= (fullPlannedLots ? perListing : 1))
-                        .OrderByDescending(i => LotSize(i, seller.Key)).ThenBy(SourceOrder).FirstOrDefault(-1);
-                    if (next < 0) break;
+                    var next = eligible
+                        .OrderByDescending(i => LotSize(i)).ThenBy(SourceOrder).FirstOrDefault(-1);
+                    if (next < 0 || LotSize(next) < Required()) { Reject(next < 0 ? 0 : LotSize(next)); break; }
                     AddListings(next, seller.Key, oneLot: true);
                 }
+            }
+            foreach (var (target, size) in crystalRows)
+            {
+                perListing = size;
+                CrystalListings(target, allowPartial: true);
             }
             free = overflow;
             if (assignment != null) perListing = assignment.PerListing;
@@ -222,15 +275,8 @@ public static class RestockPlanner
                 .Concat(free.Keys.OrderByDescending(k => sources.Any(s => s.FixedTargetKey == k && s.Available > 0))
                     .ThenByDescending(k => free[k])).Distinct().Where(HasRoom).ToArray();
 
-            foreach (var target in targets)
-            {
-                foreach (var i in indices.Where(i => sources[i].SourceKey.EndsWith(".bag")))
-                    AddListings(i, target);
-                foreach (var i in indices.Where(i => sources[i].FixedTargetKey == target))
-                    AddListings(i, target);
-                foreach (var i in indices.Where(i => sources[i].FixedTargetKey != null && sources[i].FixedTargetKey != target))
-                    AddListings(i, target);
-            }
+            foreach (var target in targets) CrystalListings(target, allowPartial: false);
+            foreach (var target in targets) CrystalListings(target, allowPartial: true);
             return result;
         }
         if (preferredKey != null && HasRoom(preferredKey))
@@ -248,11 +294,13 @@ public static class RestockPlanner
         return result;
     }
 
+    internal static string MinimumReason(int minimum, int available) => $"below minimum lot {minimum:N0}: {available:N0} available";
+
     internal static int PerListing(LowStockEntry entry, IEnumerable<int> listedQuantities)
     {
         if (entry.PerListing > 0) return entry.PerListing;
         var qty = listedQuantities.GroupBy(q => q).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
-        return qty > 0 ? qty : 1;
+        return Math.Max(entry.MinPerListing, qty > 0 ? qty : 1);
     }
 
     internal static Dictionary<(uint ItemId, bool IsHq), int> SaddleStagingNeeds(

@@ -18,19 +18,21 @@ public sealed class RetainerVisitJob
     public required List<PlannedAction> Actions { get; init; }
     internal PlannedAction? Withdrawal { get; init; }
 
+    internal CrystalTransfer? Transfer { get; init; }
+
     internal static IEnumerable<RetainerVisitJob> ListingVisits(List<PlannedAction> actions, string target,
         Func<string, string> sourceName)
     {
         List<PlannedAction> batch = [];
         foreach (var action in actions)
         {
-            if (batch.Count > 0 && (action.NeedsCrystalWithdrawal || action.ListsCharacterCrystals != batch[0].ListsCharacterCrystals))
+            if (batch.Count > 0 && (action.NeedsCrystalWithdrawal || batch[0].NeedsCrystalWithdrawal || action.ListsCharacterCrystals != batch[0].ListsCharacterCrystals))
             {
                 yield return new() { RetainerName = target, Actions = batch };
                 batch = [];
             }
-            if (action.NeedsCrystalWithdrawal)
-                yield return new() { RetainerName = sourceName(action.SourceKey), Withdrawal = action, Actions = [] };
+            foreach (var transfer in action.CrystalTransfers)
+                yield return new() { RetainerName = sourceName(transfer.SourceKey), Transfer = transfer, Withdrawal = action, Actions = [] };
             batch.Add(action);
         }
         if (batch.Count > 0) yield return new() { RetainerName = target, Actions = batch };

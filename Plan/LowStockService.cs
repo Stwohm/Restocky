@@ -200,7 +200,7 @@ public sealed class LowStockService : IDisposable
         if (plan.Actions.Count == 0)
         {
             var reason = plan.SkipReason == RestockSkipReason.None ? Strings.AutoRestockPriceLabel(plan.PriceKind)
-                : Strings.RestockSkipLabel(plan.SkipReason);
+                : plan.LotNote ?? Strings.RestockSkipLabel(plan.SkipReason);
             return $"{string.Format(Strings.StockCycleSkip, reason)}\n{Strings.StockCycleSnapshot}";
         }
 
@@ -208,8 +208,9 @@ public sealed class LowStockService : IDisposable
         foreach (var actions in plan.Actions.GroupBy(a => a.RetainerKey))
         {
             var name = retainers.First(r => r.Key == actions.Key).RetainerName;
-            foreach (var source in actions.Where(a => a.NeedsCrystalWithdrawal).GroupBy(a => a.SourceKey))
+            foreach (var source in actions.SelectMany(a => a.CrystalTransfers).GroupBy(a => a.SourceKey))
                 lines.Add(Strings.CrystalTransferPlan(retainers.First(r => r.Key == source.Key).RetainerName, source.Sum(a => a.Quantity), name));
+            if (actions.Any(a => a.CrystalCapacityLimited)) lines.Add("Character crystal capacity limits the transfer.");
             var units = actions.Sum(a => a.Quantity);
             lines.Add(plan.PriceKind == AutoRestockPriceKind.Pending
                 ? string.Format(Strings.StockCycleCompare, name, units)
@@ -228,6 +229,7 @@ public sealed class LowStockService : IDisposable
                 lines.Add(string.Format(Strings.StockCycleFallback, fallback.UnitPrice,
                     Strings.AutoRestockPriceLabel(fallback.Kind, fallback.CacheAge)));
         }
+        if (plan.LotNote != null) lines.Add(plan.LotNote);
         lines.Add(Strings.StockCycleSnapshot);
         return string.Join("\n", lines);
     }
@@ -239,7 +241,7 @@ public sealed class LowStockService : IDisposable
 
     public List<PlannedAction> PlanRestock(LowStockEntry e, int targetUnits, long unitPrice, bool allowTopUps = true,
         IReadOnlyDictionary<string, int>? freeSlots = null, IReadOnlyList<PlannedAction>? earlier = null,
-        bool fillOnly = false, string? fillRetainer = null)
+        bool fillOnly = false, string? fillRetainer = null, Action<int>? belowMinimum = null)
     {
         var cid = Cid();
         if (!e.Enabled || cid == 0) return [];
@@ -270,7 +272,8 @@ public sealed class LowStockService : IDisposable
         var free = freeSlots ?? retainers.ToDictionary(s => s.Key, s => Math.Max(0, Planner.MaxListingSlots - s.Listings.Count));
         actions.AddRange(RestockPlanner.Plan(e.ItemId, e.IsHq, targetUnits, listed, PerListing(e), unitPrice,
             sources, free, PreferredRetainers(e), e.PreferredRetainers.GetValueOrDefault(cid), retainers,
-            configuration.SlotPlans, earlier, fillOnly, fillRetainer, fullPlannedLots: plannedTarget > 0 && !fillOnly));
+            configuration.SlotPlans, earlier, fillOnly, fillRetainer, fullPlannedLots: plannedTarget > 0 && !fillOnly,
+            minimum: e.MinPerListing, enforceMinimum: fillOnly, belowMinimum: belowMinimum));
         return actions;
     }
 

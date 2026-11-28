@@ -13,6 +13,17 @@ public class StockTrackingConfiguration
     public SlotPlans SlotPlans { get; set; } = new();
     public bool ShowRetainerBoard { get; set; }
 
+    internal int MinimumFor(uint itemId, bool hq)
+        => LowStock.Find(e => e.ItemId == itemId && e.IsHq == hq)?.MinPerListing ?? 0;
+
+    internal int MinimumLimit(uint itemId, bool hq, int perListing, string? editingSeller = null)
+    {
+        var watched = LowStock.Find(e => e.ItemId == itemId && e.IsHq == hq)?.PerListing ?? 0;
+        var limit = watched > 0 ? Math.Min(perListing, watched) : perListing;
+        return SlotPlans.Where(pair => pair.Key != editingSeller).SelectMany(pair => pair.Value)
+            .Where(row => row.Matches(itemId, hq)).Select(row => row.PerListing).Append(limit).Min();
+    }
+
     internal int KeepFor(uint itemId, bool hq)
         => Math.Max(0, InventoryReserves.GetValueOrDefault($"{itemId}:{(hq ? 1 : 0)}"));
 
