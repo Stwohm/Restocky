@@ -21,6 +21,20 @@ public sealed class SlotPlans : Dictionary<string, List<SlotPlanRow>>
     internal int Target(ulong cid, uint id, bool hq) => ForCharacter(cid).Where(r => r.Matches(id, hq))
         .Sum(r => r.Slots * r.PerListing);
 
+    // Null leaves an unplanned watch on its unit threshold. Surplus listings on one
+    // retainer cannot occupy another retainer's reservation.
+    internal int? MissingSlots(ulong cid, LowStockEntry entry, Func<string, int> listingCount)
+    {
+        int? missing = null;
+        foreach (var (key, rows) in this)
+        {
+            if (!key.StartsWith($"{cid:X}.", StringComparison.Ordinal)) continue;
+            var row = rows.FirstOrDefault(r => r.Matches(entry.ItemId, entry.IsHq));
+            if (row != null) missing = (missing ?? 0) + Math.Max(0, row.Slots - listingCount(key));
+        }
+        return missing;
+    }
+
     internal string TargetHint(ulong cid, LowStockEntry entry, IReadOnlyList<RetainerSnapshot> roster)
     {
         var parts = from pair in this

@@ -266,8 +266,41 @@ public sealed class SlotPlanTests
             new() { ItemId = Item, Target = 1 }], [a,b], bag, new ListingTracker(), (_,_) => false, (_,_) => 0,
             (id,_) => id == Item ? 2 : 0, plans);
         Assert.Equal(a.Key, Assert.Single(batch[0].Actions).RetainerKey);
-        Assert.Equal(new[] { 5, 2, 1 }, batch[1].Actions.Select(x => x.Quantity));
-        Assert.Equal(new[] { a.Key, b.Key, b.Key }, batch[1].Actions.Select(x => x.RetainerKey));
+        Assert.Equal(new[] { 5, 2 }, batch[1].Actions.Select(x => x.Quantity));
+        Assert.Equal(new[] { a.Key, b.Key }, batch[1].Actions.Select(x => x.RetainerKey));
+    }
+
+    [Theory]
+    [InlineData(false, 0, 1)]
+    [InlineData(false, 1, 0)]
+    [InlineData(true, 0, 0)]
+    public void Planned_low_stock_counts_occupied_slots_and_requires_a_complete_available_lot(
+        bool partialInSecondSlot, int keep, int expectedActions)
+    {
+        var a = Seller(1, "RetainerA");
+        var b = Seller(2, "RetainerB");
+        var entry = new LowStockEntry { ItemId = Item, Threshold = 0 };
+        var plans = new SlotPlans { [a.Key] = [new(Item, false, 2, 99)] };
+        a.Listings.Add(new() { ItemId = Item, Quantity = 99, UnitPrice = 120 });
+        if (partialInSecondSlot)
+            a.Listings.Add(new() { ItemId = Item, ListingIndex = 1, Quantity = 50, UnitPrice = 120 });
+        b.Listings.Add(new() { ItemId = Item, Quantity = 99, UnitPrice = 120 });
+        var bag = new CharacterSnapshot { CharacterContentId = 1, Bag = [new() { ItemId = Item, Quantity = 99 }] };
+        var missing = plans.MissingSlots(1, entry, key => key == a.Key ? a.Listings.Count : b.Listings.Count);
+        Assert.Equal(!partialInSecondSlot, entry.IsLow(198, missing));
+        Assert.False(entry.IsLow(198, new SlotPlans().MissingSlots(1, entry, _ => 0)));
+        var result = AutoRestockPlanner.Plan([entry], [a, b], bag, new ListingTracker(),
+            (_, _) => false, (_, _) => 130, (_, _) => keep, plans);
+        if (partialInSecondSlot) Assert.Empty(result);
+        var actions = result.SelectMany(p => p.Actions).ToList();
+        Assert.Equal(expectedActions, actions.Count);
+        Assert.All(actions, action =>
+        {
+            Assert.Equal(a.Key, action.RetainerKey);
+            Assert.Equal(99, action.Quantity);
+            Assert.True(action.FullPlannedLot);
+            Assert.True(action.UnitPrice >= 130);
+        });
     }
 
     [Theory]

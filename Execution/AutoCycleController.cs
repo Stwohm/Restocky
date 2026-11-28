@@ -28,6 +28,8 @@ public sealed class AutoCycleController : IDisposable
     private readonly Configuration configuration;
     private readonly Func<bool> isAutoRetainerLoaded;
     private readonly AutoRetainerIpc ar;
+    internal Func<DateTime, bool>? DispatchMatch { get; set; }
+    internal bool AutoRetainerBusy() => ar.Read(ContentId()) is { Busy: true };
     private readonly Random rng = new();
 
     // ---- AutoRetainer coordination ----
@@ -271,6 +273,8 @@ public sealed class AutoCycleController : IDisposable
             if (cycleRunning && !executor.IsRunning) FinishCycle();
             if (now < nextPollUtc) return;
             nextPollUtc = now + TimeSpan.FromMilliseconds(250);
+            // Claim the plain list before a due cycle can reopen the bell or start visits.
+            var matchOwnsBell = DispatchMatch?.Invoke(now) == true;
             if (!Enabled) return;
 
             if (now >= nextArPollUtc && ar.IsLoaded)
@@ -282,7 +286,7 @@ public sealed class AutoCycleController : IDisposable
             var stop = StopReason();
             if (stop != null) { Disable(stop); return; }
 
-            if (!executor.IsRunning && NextRunUtc is { } next && now >= next) TryStartDue(now);
+            if (!matchOwnsBell && !executor.IsRunning && NextRunUtc is { } next && now >= next) TryStartDue(now);
         }
         catch (Exception ex)
         {

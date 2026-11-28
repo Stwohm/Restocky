@@ -58,7 +58,13 @@ public sealed class LowStockService : IDisposable
     /// <summary>Watched items at or below their threshold, with the listed count.</summary>
     public List<(LowStockEntry Entry, int Listed)> LowItems()
         => configuration.LowStock.Select(e => (e, ListedUnits(e.ItemId, e.IsHq)))
-            .Where(x => x.e.IsLow(x.Item2)).ToList();
+            .Where(x => IsLow(x.e, x.Item2)).ToList();
+
+    private int? MissingSlots(LowStockEntry entry)
+        => configuration.SlotPlans.MissingSlots(Cid(), entry, key =>
+            tracker.ActiveFor(entry.ItemId, entry.IsHq).Count(l => l.RetainerKey == key));
+
+    internal bool IsLow(LowStockEntry entry, int listed) => entry.IsLow(listed, MissingSlots(entry));
 
     public int ListedUnits(uint itemId, bool hq) => ListedStock(itemId, hq).Listed;
 
@@ -264,7 +270,7 @@ public sealed class LowStockService : IDisposable
         var free = freeSlots ?? retainers.ToDictionary(s => s.Key, s => Math.Max(0, Planner.MaxListingSlots - s.Listings.Count));
         actions.AddRange(RestockPlanner.Plan(e.ItemId, e.IsHq, targetUnits, listed, PerListing(e), unitPrice,
             sources, free, PreferredRetainers(e), e.PreferredRetainers.GetValueOrDefault(cid), retainers,
-            configuration.SlotPlans, earlier, fillOnly, fillRetainer));
+            configuration.SlotPlans, earlier, fillOnly, fillRetainer, fullPlannedLots: plannedTarget > 0 && !fillOnly));
         return actions;
     }
 
@@ -325,15 +331,19 @@ public sealed class LowStockService : IDisposable
             }
             var listed = ListedUnits(e.ItemId, e.IsHq);
             var flag = notified.TryGetValue(key, out var f) && f;
-            var fire = RestockPlanner.ShouldNotify(listed, e.Threshold, ref flag);
+            var missing = MissingSlots(e);
+            var fire = RestockPlanner.ShouldNotify(e.IsLow(listed, missing), ref flag);
             notified[key] = flag;
             if (!fire) continue;
 
             var name = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>().TryGetRow(e.ItemId, out var row)
                 ? row.Name.ExtractText() : $"#{e.ItemId}";
             var avail = Sources(e.ItemId, e.IsHq).Sum(s => s.Available);
-            Plugin.Log.Information($"[Restocker] low stock alert: {name} listed={listed} threshold={e.Threshold}");
-            Plugin.ChatPrint(string.Format(Strings.StockTrackingAlert, name + (e.IsHq ? " (HQ)" : ""), listed, e.Threshold, avail));
+            name += e.IsHq ? " (HQ)" : "";
+            var message = missing.HasValue ? $"{name}: {missing} planned slot(s) empty, {listed:N0} listed, {avail:N0} available."
+                : string.Format(Strings.StockTrackingAlert, name, listed, e.Threshold, avail);
+            Plugin.Log.Information($"[Restocker] low stock alert: {message}");
+            Plugin.ChatPrint(message);
         }
     }
 }

@@ -5,17 +5,34 @@ namespace Restocker.Market;
 internal sealed class PriceMatchOverrides
 {
     // Click identity matters if the user queues the same price during a running cycle.
-    private sealed record Review(long Price, bool Floor);
+    internal sealed record Review(long Price, bool Floor)
+    {
+        public bool NeedsCycle { get; set; }
+    }
     private readonly Dictionary<(uint, bool), Review> queued = new();
     private Dictionary<(uint, bool), Review> cycle = new();
 
-    public void Queue(uint itemId, bool isHq, long proposed, bool floor = false) => queued[(itemId, isHq)] = new(proposed, floor);
+    public bool Queue(uint itemId, bool isHq, long proposed, bool floor = false)
+    {
+        var replaced = queued.ContainsKey((itemId, isHq));
+        queued[(itemId, isHq)] = new(proposed, floor);
+        return replaced;
+    }
+
+    internal ((uint Item, bool Hq) Key, Review Value)? Next()
+    {
+        foreach (var pair in queued)
+            if (!pair.Value.NeedsCycle) return (pair.Key, pair.Value);
+        return null;
+    }
+
+    internal Review? Waiting(uint item, bool hq) => queued.GetValueOrDefault((item, hq));
+    internal void Drop(uint item, bool hq) => queued.Remove((item, hq));
 
     public bool IsPending(uint item, bool hq, long price, bool floor, bool running)
     {
-        var review = new Review(price, floor);
-        return queued.GetValueOrDefault((item, hq)) == review
-            || (running && cycle.GetValueOrDefault((item, hq)) == review);
+        var review = Waiting(item, hq) ?? (running ? cycle.GetValueOrDefault((item, hq)) : null);
+        return review?.Price == price && review.Floor == floor;
     }
 
     public void BeginApply() => cycle.Clear();

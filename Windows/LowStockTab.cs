@@ -196,8 +196,9 @@ public sealed partial class LowStockTab
         var rows = configuration.LowStock.Where(e => e.MatchesTags(kindFilter, statusFilter)
                 && (focusedItem == null || focusedItem == (e.ItemId, e.IsHq)))
             .Select(e => (Entry: e, Name: ItemName(e.ItemId), Listed: service.ListedUnits(e.ItemId, e.IsHq)))
-            .Where(r => r.Name.Contains(search, StringComparison.OrdinalIgnoreCase) && (!onlyLow || r.Entry.IsLow(r.Listed)))
-            .OrderByDescending(r => r.Entry.Enabled).ThenByDescending(r => r.Entry.IsLow(r.Listed))
+            .Select(r => (r.Entry, r.Name, r.Listed, Low: service.IsLow(r.Entry, r.Listed)))
+            .Where(r => r.Name.Contains(search, StringComparison.OrdinalIgnoreCase) && (!onlyLow || r.Low))
+            .OrderByDescending(r => r.Entry.Enabled).ThenByDescending(r => r.Low)
             .ThenBy(r => r.Name).ThenBy(r => r.Entry.IsHq).ToLookup(r => r.Entry.CategoryId);
         const ImGuiTableFlags flags = ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.ScrollY | ImGuiTableFlags.ScrollX;
         var availableWidth = ImGui.GetContentRegionAvail().X;
@@ -223,14 +224,14 @@ public sealed partial class LowStockTab
             var collapsed = focusedItem == null && (category?.Collapsed ?? configuration.StockCategories.UncategorizedCollapsed);
             ImGui.TableNextRow();
             ImGui.TableNextColumn();
-            if (ImGui.Selectable($"{(collapsed ? ">" : "v")} {CategoryLabel(categoryId)} ({count}, {group.Count(r => r.Entry.IsLow(r.Listed))} low)###group-{categoryId}"))
+            if (ImGui.Selectable($"{(collapsed ? ">" : "v")} {CategoryLabel(categoryId)} ({count}, {group.Count(r => r.Low)} low)###group-{categoryId}"))
             {
                 collapsed = !collapsed;
                 if (category != null) category.Collapsed = collapsed;
                 else configuration.StockCategories.UncategorizedCollapsed = collapsed;
                 configuration.Save();
             }
-            foreach (var (e, name, listed) in group) DrawRow(e, name, listed, collapsed);
+            foreach (var (e, name, listed, low) in group) DrawRow(e, name, listed, low, collapsed);
         }
         ImGui.EndTable();
         if (noteDirty && !editingNote)
@@ -247,11 +248,10 @@ public sealed partial class LowStockTab
             configuration.Save();
         }
 
-        void DrawRow(LowStockEntry e, string name, int listed, bool collapsed)
+        void DrawRow(LowStockEntry e, string name, int listed, bool low, bool collapsed)
         {
             var key = (e.ItemId, e.IsHq);
             var id = $"{e.ItemId}-{e.IsHq}";
-            var low = e.IsLow(listed);
             var plannedTarget = service.PlannedTarget(e);
             var to = plannedTarget > 0 ? plannedTarget : e.Target;
             var autoPrice = listed == 0;
@@ -323,12 +323,12 @@ public sealed partial class LowStockTab
                 ImGui.EndTooltip();
             }
             ImGui.TableNextColumn();
-            RightAligned($"{e.Threshold:N0} / {to:N0}" + (plannedTarget > 0 ? "  board" : ""));
+            RightAligned(plannedTarget > 0 ? $"slot empty / {to:N0}" : $"{e.Threshold:N0} / {to:N0}");
             if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
             {
                 var velocity = SalesVelocity.Calculate(Plugin.Instance.Tracker.Tracker.GetSales(e.ItemId, e.IsHq), now);
                 var hint = string.Format(Strings.SuggestedThreshold, velocity.SuggestedThreshold);
-                if (plannedTarget > 0) hint = configuration.SlotPlans.TargetHint(cid, e, retainers) + "\n" + hint;
+                if (plannedTarget > 0) hint = SlotAlertHint + "\n" + configuration.SlotPlans.TargetHint(cid, e, retainers);
                 ImGui.SetTooltip(hint);
             }
             ImGui.TableNextColumn();
@@ -386,6 +386,8 @@ public sealed partial class LowStockTab
         return clicked;
     }
 
+    private const string SlotAlertHint = "Low when a planned retainer has fewer listings than its reserved slots. A partial lot occupies one slot.";
+
     private bool DrawSettings(LowStockEntry e, string name, ulong cid, string[] names,
         bool autoPrice, bool bellOpen, ref bool editingNote)
     {
@@ -408,7 +410,15 @@ public sealed partial class LowStockTab
         var enabled = e.Enabled;
         if (ImGui.Checkbox("Enabled", ref enabled)) { e.Enabled = enabled; configuration.Save(); }
         var threshold = e.Threshold;
-        if (ImGui.InputInt(Strings.StockThreshold, ref threshold, 0)) { e.Threshold = Math.Max(0, threshold); configuration.Save(); }
+        if (plannedTarget > 0)
+        {
+            var rule = "slot empty";
+            ImGui.BeginDisabled();
+            ImGui.InputText(Strings.StockThreshold, ref rule, 32);
+            ImGui.EndDisabled();
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip(SlotAlertHint);
+        }
+        else if (ImGui.InputInt(Strings.StockThreshold, ref threshold, 0)) { e.Threshold = Math.Max(0, threshold); configuration.Save(); }
         ImGui.BeginDisabled(plannedTarget > 0);
         if (ImGui.InputInt(Strings.StockTarget, ref to, 0)) { e.Target = Math.Max(0, to); configuration.Save(); }
         ImGui.EndDisabled();

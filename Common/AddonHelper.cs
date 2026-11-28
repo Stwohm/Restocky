@@ -15,4 +15,10 @@ public static unsafe class AddonHelper
     }
 
     public static bool IsOpen(string name) => GetVisible(name) != null;
+
+    internal static bool IsBlocked(string name)
+    {
+        var addon = GetVisible(name);
+        return addon != null && addon->NumBlockingAddons > 0;
+    }
 }

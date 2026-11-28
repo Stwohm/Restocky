@@ -6,7 +6,7 @@ using Restocker.Market;
 
 namespace Restocker.Plan;
 
-internal enum RestockSkipReason { None, NoStock, NoSlot, PreferredRetainerFull, SourceRetainerFull, Unavailable, SourceUnavailable, WriteFailed, TimedOut, PriceUnavailable, Unconfirmed, CrystalWithdrawalPending, CrystalWithdrawalFailed }
+internal enum RestockSkipReason { None, NoStock, NoSlot, PreferredRetainerFull, SourceRetainerFull, Unavailable, SourceUnavailable, WriteFailed, TimedOut, PriceUnavailable, Unconfirmed, CrystalWithdrawalPending, CrystalWithdrawalFailed, NoFullLot }
 
 internal sealed record AutoRestockPlan(uint ItemId, bool IsHq, AutoRestockPriceKind PriceKind, List<PlannedAction> Actions,
     RestockSkipReason SkipReason = RestockSkipReason.None, string? RetainerName = null);
@@ -36,7 +36,9 @@ internal static class AutoRestockPlanner
             var listedUnits = existing.Sum(l => l.Quantity);
             var plannedTarget = slotPlans?.Target(owner.CharacterContentId, itemId, hq) ?? 0;
             var target = plannedTarget > 0 ? plannedTarget : entry.Target;
-            if (listedUnits > entry.Threshold || listedUnits >= target) continue;
+            var missing = slotPlans?.MissingSlots(owner.CharacterContentId, entry, key =>
+                retainers.FirstOrDefault(r => r.Key == key)?.Listings.Count(l => l.ItemId == itemId && l.IsHQ == hq) ?? 0);
+            if (!entry.IsLow(listedUnits, missing) || (missing == null && listedUnits >= target)) continue;
 
             var sellOn = plannedTarget > 0 ? null : entry.PreferredRetainers.GetValueOrDefault(owner.CharacterContentId);
             var preferences = plannedTarget > 0 ? [] : tracker.PreferredRetainers(itemId, hq, keys);
@@ -54,12 +56,13 @@ internal static class AutoRestockPlanner
             var sources = Sources(itemId, hq, retainers, character, keepFor?.Invoke(itemId, hq) ?? 0);
             var actions = RestockPlanner.Plan(itemId, hq, target, listedUnits,
                 RestockPlanner.PerListing(entry, existing.Select(l => l.Quantity)), price, sources, free,
-                preferences, sellOn, retainers, slotPlans, earlier);
+                preferences, sellOn, retainers, slotPlans, earlier, fullPlannedLots: missing.HasValue);
             if (actions.Count == 0)
             {
                 var reason = sources.Count == 0 ? RestockSkipReason.NoStock
                     : sellOn != null && preferred != null && free[preferred.Key] == 0 ? RestockSkipReason.PreferredRetainerFull
-                    : free.Values.All(n => n == 0) ? RestockSkipReason.NoSlot : RestockSkipReason.SourceRetainerFull;
+                    : free.Values.All(n => n == 0) ? RestockSkipReason.NoSlot
+                    : missing.HasValue ? RestockSkipReason.NoFullLot : RestockSkipReason.SourceRetainerFull;
                 var sourceKeys = sources.Select(s => s.FixedTargetKey).Distinct().Take(2).ToList();
                 var retainer = preferred ?? (sourceKeys.Count == 1 ? retainers.FirstOrDefault(r => r.Key == sourceKeys[0]) : null);
                 plans.Add(new AutoRestockPlan(itemId, hq, kind, actions, reason, retainer?.RetainerName));

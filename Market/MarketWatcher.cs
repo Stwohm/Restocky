@@ -40,6 +40,12 @@ public sealed unsafe class MarketWatcher : IDisposable
     /// <summary>同じ検索結果が複数回飛んでくる server エラー時の保護。</summary>
     private (uint Item, int Request)? lastPage;
 
+    /// <summary>Every (item, request) seen on the network thread. A search arrives in pages of 10,
+    /// cheapest first, and API 15 drops the page index: only the first packet of a request is page 1.
+    /// 0.3.17.2: the first pages were ignored (expected item not set yet), a later page was taken as
+    /// the market and Levinchrome Aethersand showed lowest=1,957 while the real lowest was 1,090.</summary>
+    private readonly HashSet<(uint Item, int Request)> seenRequests = new();
+
     /// <summary>Executor が自動 fetch している間にセットされる「期待アイテム」。
     /// これと違う itemId の OfferingsReceived は server からの遅延着信扱いで cache 更新しない。
     /// null のとき (= 自動 fetch 中でない) は通常通り全結果を cache に入れる。</summary>
@@ -146,14 +152,20 @@ public sealed unsafe class MarketWatcher : IDisposable
         var visit = Volatile.Read(ref visitGeneration);
         var generation = Volatile.Read(ref requestGeneration);
         Stream.Observe(item, DateTime.UtcNow);
+        bool firstPage;
+        lock (seenRequests)
+        {
+            if (seenRequests.Count > 512) seenRequests.Clear();
+            firstPage = seenRequests.Add((item, offerings.RequestId));
+        }
         _ = Plugin.Framework.RunOnFrameworkThread(() =>
         {
             if (disposed || visit != visitGeneration) return;
-            if (generation == requestGeneration || (emptyThisVisit.TryGetValue(item, out var repair) && repair.Accepts(offerings.RequestId))) RecordOffers(offerings);
+            if (generation == requestGeneration || (emptyThisVisit.TryGetValue(item, out var repair) && repair.Accepts(offerings.RequestId))) RecordOffers(offerings, firstPage);
         });
     }
 
-    private void RecordOffers(IMarketBoardCurrentOfferings offerings)
+    private void RecordOffers(IMarketBoardCurrentOfferings offerings, bool firstPage)
     {
         try
         {
@@ -170,6 +182,11 @@ public sealed unsafe class MarketWatcher : IDisposable
             emptyThisVisit.TryGetValue(itemId, out var repair);
             var late = repair?.Accepts(offerings.RequestId) == true;
             if (itemId == 0 || (!late && lastPage == (itemId, offerings.RequestId))) return;
+            if (!late && !firstPage)
+            {
+                log.Information($"[Restocker] OfferingsReceived item={itemId} reqId={offerings.RequestId} ignored: not the first page of the search");
+                return;
+            }
 
             // 自動 fetch 中は「期待アイテム」と一致するものだけ採用する。
             // server が古いリクエストの応答を遅延配送してくると、現在 fetch 中の

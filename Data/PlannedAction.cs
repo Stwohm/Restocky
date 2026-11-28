@@ -36,6 +36,7 @@ public sealed class PlannedAction
     internal string? PreferredRetainerFallback { get; init; }
     internal DateTime? PreferredRetainerFullAtUtc { get; init; }
     internal bool StockRestock { get; init; }
+    internal bool FullPlannedLot { get; init; }
     internal bool NeedsCrystalWithdrawal => StockRestock && InventoryEntry.IsCrystal(ItemId)
         && SourceKey != RetainerKey && !SourceKey.StartsWith("char.");
     internal bool ListsCharacterCrystals => Kind == PlannedActionKind.NewListing && InventoryEntry.IsCrystal(ItemId)

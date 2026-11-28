@@ -27,7 +27,8 @@ public sealed class LowStockEntry
     public bool Enabled { get; set; } = true;
     public string Note { get; set; } = string.Empty;
 
-    internal bool IsLow(int listed) => Enabled && listed <= Threshold;
+    internal bool IsLow(int listed, int? missingSlots = null)
+        => Enabled && (missingSlots.HasValue ? missingSlots > 0 : listed <= Threshold);
     internal bool AllowsAutoRestock => Enabled && EffectiveRestockMode == StockRestockMode.Auto;
 
     public StockKind Kind { get; set; }
@@ -96,11 +97,12 @@ public static class RestockPlanner
         IReadOnlyList<string>? preferredRetainers = null,
         string? sellOn = null,
         IReadOnlyCollection<RetainerSnapshot>? retainers = null, SlotPlans? plans = null,
-        IReadOnlyList<PlannedAction>? earlier = null, bool fillOnly = false, string? fillRetainer = null)
+        IReadOnlyList<PlannedAction>? earlier = null, bool fillOnly = false, string? fillRetainer = null,
+        bool fullPlannedLots = false)
     {
         var preferred = preferredRetainers ?? Array.Empty<string>();
         var result = new List<PlannedAction>();
-        var need = fillOnly ? int.MaxValue : targetUnits - listedUnits;
+        var need = fillOnly || fullPlannedLots ? int.MaxValue : targetUnits - listedUnits;
         if (need <= 0 || unitPrice <= 0) return result;
         perListing = Math.Max(1, perListing);
         var free = freeSlotsByRetainer.ToDictionary(p => p.Key, p => p.Value);
@@ -157,6 +159,7 @@ public static class RestockPlanner
                     PreferredRetainerFallback = target == firstChoice ? null : sellOn ?? fullSnapshot?.RetainerName,
                     PreferredRetainerFullAtUtc = target != fullSnapshot?.Key ? fullSnapshot?.LastRefreshedUtc : null,
                     StockRestock = true,
+                    FullPlannedLot = fullPlannedLots,
                 });
                 free[target]--;
                 need -= qty;
@@ -202,7 +205,7 @@ public static class RestockPlanner
                     || sources[i].FixedTargetKey == null || crystal).ToArray();
                 while (need > 0 && HasRoom(seller.Key))
                 {
-                    var next = eligible.Where(i => LotSize(i, seller.Key) > 0)
+                    var next = eligible.Where(i => LotSize(i, seller.Key) >= (fullPlannedLots ? perListing : 1))
                         .OrderByDescending(i => LotSize(i, seller.Key)).ThenBy(SourceOrder).FirstOrDefault(-1);
                     if (next < 0) break;
                     AddListings(next, seller.Key, oneLot: true);
@@ -211,7 +214,7 @@ public static class RestockPlanner
             free = overflow;
             if (assignment != null) perListing = assignment.PerListing;
         }
-        if (fillOnly) return result;
+        if (fillOnly || fullPlannedLots) return result;
         if (InventoryEntry.IsCrystal(itemId))
         {
             perListing = Math.Min(perListing, InventoryEntry.CrystalCapacity);
@@ -275,8 +278,11 @@ public static class RestockPlanner
 
     /// <summary>Transitions for the alert: true exactly once when listed units drop to/below the threshold.</summary>
     public static bool ShouldNotify(int listedUnits, int threshold, ref bool alreadyNotified)
+        => ShouldNotify(listedUnits <= threshold, ref alreadyNotified);
+
+    internal static bool ShouldNotify(bool low, ref bool alreadyNotified)
     {
-        if (listedUnits > threshold)
+        if (!low)
         {
             alreadyNotified = false;
             return false;

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using Dalamud.Game.Command;
+using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Game.Text.SeStringHandling.Payloads;
 using Dalamud.IoC;
@@ -43,6 +44,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private readonly Bridge.GilhoundBridge gilhoundBridge;
 
+    private readonly Plan.MatchBellWait matchBell = new();
     private const string CommandName = "/restocky";
     private readonly Dictionary<(uint ItemId, bool IsHq), DalamudLinkPayload> baitMatchLinks = new();
 
@@ -149,6 +151,7 @@ public sealed class Plugin : IDalamudPlugin
         // 設定タブは MainWindow 内にあるので OpenConfigUi も同じウィンドウへ
         PluginInterface.UiBuilder.OpenConfigUi += ToggleMainUi;
         gilhoundBridge = new(PluginInterface.GetPluginConfigDirectory());
+        AutoCycle.DispatchMatch = DispatchMatch;
         AutoCycle.ListenForPostprocess();
     }
 
@@ -295,39 +298,104 @@ public sealed class Plugin : IDalamudPlugin
         var matches = Executor.PriceMatches;
         if (matches.IsPending(item, hq, proposed, floorReviewed, Executor.IsRunning))
         {
-            ReportMatch(item, hq, "ignored: this match is already pending");
+            var waiting = matches.Waiting(item, hq);
+            ReportMatch(item, hq, waiting == null ? $"Match at {proposed:N0} gil is running."
+                : MatchWaitMessage(proposed, waiting.NeedsCycle));
             return;
         }
 
-        string reason;
-        if (Executor.IsRunning) reason = "executor is running";
-        else if (!AddonHelper.IsOpen("RetainerList") || Execution.Executor.ActiveRetainersInDisplayOrder().Count == 0)
-            reason = "summoning bell retainer list is unavailable";
+        var replaced = matches.Queue(item, hq, proposed, floorReviewed);
+        if (replaced) ReportMatch(item, hq, $"Replaced the waiting Match with {proposed:N0} gil.");
+        if (!matchBell.OpeningBell) matchBell.Reset();
+        if (matches.Next()?.Key != (item, hq) || !DispatchMatch(DateTime.UtcNow))
+            ReportMatch(item, hq, MatchWaitMessage(proposed, false));
+    }
+
+    private string MatchWaitMessage(long price, bool needsCycle)
+    {
+        if (needsCycle) return $"Waiting for a full cycle to refresh listings for Match at {price:N0} gil.";
+        if (Executor.IsRunning || AutoCycle.CycleRunning)
+            return $"Waiting for the current job to finish and the retainer list to open for Match at {price:N0} gil.";
+        if (matchBell.OpeningBell)
+            return $"Opening the summoning bell. Match at {price:N0} gil runs when the retainer list is ready.";
+        return $"Waiting: open the summoning bell — Match at {price:N0} gil runs when the retainer list is ready.";
+    }
+
+    // Called on click and before the auto-cycle scheduler, including when its timer is off.
+    private bool DispatchMatch(DateTime now)
+    {
+        var matches = Executor.PriceMatches;
+        if (matches.Next() is not { } next)
+        {
+            matchBell.Reset();
+            return false;
+        }
+        var ((item, hq), review) = next;
+        var price = review.Price;
+        var busy = Executor.IsRunning || AutoCycle.CycleRunning;
+        var list = AddonHelper.IsOpen("RetainerList");
+        var blocked = AddonHelper.IsOpen("SelectString") || AddonHelper.IsOpen("SelectYesno")
+            || AddonHelper.IsOpen("SelectOk") || AddonHelper.IsOpen("ContextMenu")
+            || AddonHelper.IsOpen("RetainerSellList") || AddonHelper.IsOpen("RetainerSell")
+            || AddonHelper.IsOpen("ContentsFinderConfirm") || AddonHelper.IsBlocked("RetainerList");
+        var ready = list && !busy && !blocked && !AddonHelper.IsOpen("Talk")
+            && Execution.Executor.ActiveRetainersInDisplayOrder().Count > 0;
+        var canOpen = !list && !blocked && !AddonHelper.IsOpen("Talk")
+            && ObjectTable.LocalPlayer is { IsCasting: false } && Condition.OnlyAny(ConditionFlag.NormalConditions);
+        if (!busy && (ready || matchBell.OpeningBell || (canOpen && !matchBell.Attempted)))
+            busy = AutoCycle.AutoRetainerBusy();
+        switch (matchBell.Decide(now, busy, list, ready, canOpen))
+        {
+            case Plan.MatchBellStep.OpenBell:
+                if (BellHelper.TryOpenNearestBell())
+                {
+                    matchBell.Opening(now);
+                    ReportMatch(item, hq, $"Opening the summoning bell for Match at {price:N0} gil.");
+                }
+                else ReportMatch(item, hq, $"Could not open a bell within reach. {MatchWaitMessage(price, false)}");
+                return true;
+            case Plan.MatchBellStep.AwaitList:
+                if (!blocked && Condition[ConditionFlag.OccupiedSummoningBell]) TalkHelper.ClickIfVisible();
+                return true;
+            case Plan.MatchBellStep.TimedOut:
+                ReportMatch(item, hq, $"Bell opening timed out. {MatchWaitMessage(price, false)}");
+                return true;
+            case Plan.MatchBellStep.Start:
+                break;
+            default:
+                return false;
+        }
+
+        matchBell.Reset();
+        var plan = Plan.MatchClickPlanner.Plan(LowStock.CurrentRetainers(), item, hq, price, review.Floor,
+            Configuration.IsHeld(item, hq), Configuration.EffectiveFloorFor(item, hq, Costs.Ledger).Price,
+            Configuration.MaxRaisePercent);
+        if (!plan.FoundListing)
+        {
+            review.NeedsCycle = true;
+            ReportMatch(item, hq, $"No tracked listing. {MatchWaitMessage(price, true)}");
+        }
+        else if (plan.Actions.Count == 0)
+        {
+            matches.Drop(item, hq);
+            ReportMatch(item, hq, $"Skipped Match at {price:N0} gil. Listings already match or the price is guarded.");
+        }
         else
         {
-            var plan = Plan.MatchClickPlanner.Plan(LowStock.CurrentRetainers(), item, hq, proposed, floorReviewed,
-                held, Configuration.EffectiveFloorFor(item, hq, Costs.Ledger).Price, Configuration.MaxRaisePercent);
-            if (plan.Actions.Count > 0)
+            Executor.StartApplyActions(plan.Actions);
+            if (Executor.IsRunning)
             {
-                Executor.StartApplyActions(plan.Actions);
-                if (Executor.IsRunning)
-                {
-                    matches.Started(item, hq, proposed, floorReviewed);
-                    var retainerCount = plan.Actions.Select(a => a.RetainerKey).Distinct().Count();
-                    ReportMatch(item, hq, $"started {plan.Actions.Count} listings on {retainerCount} retainers");
-                    return;
-                }
-                reason = "executor could not start the retainer visits";
+                matches.Started(item, hq, price, review.Floor);
+                var sellers = plan.Actions.Select(a => a.RetainerKey).Distinct().Count();
+                ReportMatch(item, hq, $"Started Match at {price:N0} gil for {plan.Actions.Count} listing(s) on {sellers} retainer(s).");
             }
-            else if (plan.FoundListing)
+            else
             {
-                ReportMatch(item, hq, "ignored: listings already match or the proposed price is guarded");
-                return;
+                review.NeedsCycle = true;
+                ReportMatch(item, hq, $"Could not start the retainer visits. {MatchWaitMessage(price, true)}");
             }
-            else reason = "no tracked listing for this item and quality";
         }
-        matches.Queue(item, hq, proposed, floorReviewed);
-        ReportMatch(item, hq, $"queued: {reason} (next cycle)");
+        return true;
     }
 
     private void ReportMatch(uint item, bool hq, string outcome)

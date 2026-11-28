@@ -159,6 +159,7 @@ public static class Strings
         RestockSkipReason.CrystalWithdrawalFailed => T("crystal withdrawal unconfirmed", "クリスタル引き出し未確認", "Kristallentnahme unbestätigt", "retrait des cristaux non confirmé", "水晶取回未确认", "크리스탈 인출 미확인"),
         RestockSkipReason.Unconfirmed => T("listing unconfirmed when the run stopped", "停止時に出品未確認", "Angebot beim Stopp unbestätigt", "annonce non confirmée à l’arrêt", "停止时挂单尚未确认", "중단 시 등록 미확인"),
         RestockSkipReason.NoStock => StockNoInventory,
+        RestockSkipReason.NoFullLot => T("cannot fill a reserved slot with a full lot", "予約枠を満たす数量で出品できません", "Reservierter Platz kann nicht mit einem vollständigen Stapel belegt werden", "Impossible de remplir un emplacement réservé avec un lot complet", "无法用完整的一组填满预留栏位", "예약된 칸에 정해진 수량을 등록할 수 없습니다"),
         RestockSkipReason.NoSlot => StockNoMarketSlot,
         RestockSkipReason.PreferredRetainerFull => T("preferred retainer’s market is full", "優先リテイナーの出品枠が満杯", "Markt des bevorzugten Gehilfen voll", "marché du servant préféré plein", "首选雇员的挂单栏已满", "선호 집사의 판매 칸이 가득 참"),
         RestockSkipReason.SourceRetainerFull => T("no free market slot on the retainer holding the stock", "在庫を持つリテイナーに空き出品枠なし", "kein freier Platz beim Gehilfen mit dem Bestand", "aucune place libre chez le servant qui détient le stock", "持有库存的雇员没有空余挂单栏位", "재고를 보유한 집사에게 빈 판매 칸 없음"),

@@ -7,6 +7,42 @@ namespace Restocker.Tests;
 
 public sealed class MatchClickPlannerTests
 {
+    [Fact]
+    public void Opening_attempt_waits_for_list_or_manual_open_after_timeout()
+    {
+        var bell = new MatchBellWait();
+        var now = DateTime.UtcNow;
+        Assert.Equal(MatchBellStep.Wait, bell.Decide(now, false, false, false, false));
+        Assert.Equal(MatchBellStep.OpenBell, bell.Decide(now, false, false, false, true));
+        Assert.Equal(MatchBellStep.Wait, bell.Decide(now, false, false, false, true)); // no bell in reach
+        bell.Reset();
+        Assert.Equal(MatchBellStep.OpenBell, bell.Decide(now, false, false, false, true));
+        bell.Opening(now);
+        Assert.Equal(MatchBellStep.AwaitList, bell.Decide(now.AddSeconds(2), false, true, false, false));
+        Assert.Equal(MatchBellStep.TimedOut, bell.Decide(now.AddSeconds(8), false, false, false, true));
+        Assert.Equal(MatchBellStep.Wait, bell.Decide(now.AddMinutes(1), false, false, false, true));
+        Assert.Equal(MatchBellStep.Start, bell.Decide(now.AddMinutes(2), false, true, true, false));
+    }
+
+    [Fact]
+    public void Replacement_survives_a_cycle_that_claimed_the_old_click()
+    {
+        var matches = new PriceMatchOverrides();
+        Assert.False(matches.Queue(42, true, 100));
+        matches.BeginCycle();
+        Assert.True(matches.Queue(42, true, 120));
+        matches.Consume(42, true);
+        var bell = new MatchBellWait();
+        var now = DateTime.UtcNow;
+        Assert.Equal(MatchBellStep.Wait, bell.Decide(now, true, true, true, false));
+        Assert.Equal(120, matches.Next()!.Value.Value.Price);
+        Assert.Equal(MatchBellStep.Start, bell.Decide(now, false, true, true, false));
+        matches.BeginApply();
+        matches.Started(42, true, 120, false);
+        matches.BeginCycle();
+        Assert.Null(matches.ForPlan(42, true));
+        Assert.Null(matches.Next());
+    }
     private static ListingEntry Row(int slot, uint item = 42, bool hq = true, long price = 50)
         => new() { ListingIndex = slot, ItemId = item, IsHQ = hq, Quantity = 2, UnitPrice = price };
 

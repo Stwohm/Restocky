@@ -1654,6 +1654,9 @@ public sealed unsafe partial class Executor : IDisposable
         // でもターゲットしないことで swap 動作を防ぐ。
         var market = im->GetInventoryContainer(InventoryType.RetainerMarket);
         if (market == null || (action.StockRestock && !market->IsLoaded)) return false;
+        if (action.FullPlannedLot && !configuration.SlotPlans.Rows(action.RetainerKey)
+                .Any(row => row.Matches(action.ItemId, action.IsHQ) && row.PerListing == action.Quantity))
+            return false;
         var dstSlot = -1;
         if (configuration.SlotPlans.ContainsKey(action.RetainerKey))
         {
@@ -1693,7 +1696,7 @@ public sealed unsafe partial class Executor : IDisposable
         {
             var characterSource = CharBagContainers.Contains(t) || t == InventoryType.Crystals;
             var quantity = characterSource ? Math.Min(action.Quantity, allowance) : action.Quantity;
-            if (quantity <= 0 || (listingRetried && quantity != action.Quantity)) continue;
+            if (quantity <= 0 || ((listingRetried || action.FullPlannedLot) && quantity != action.Quantity)) continue;
             var c = im->GetInventoryContainer(t);
             if (c == null || !c->IsLoaded) continue;
             for (var i = 0; i < c->Size; i++)
