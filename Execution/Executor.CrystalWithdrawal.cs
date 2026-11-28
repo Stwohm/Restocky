@@ -158,8 +158,7 @@ public sealed unsafe partial class Executor
         var minimum = configuration.MinimumFor(action.ItemId, action.IsHQ);
         // An automatic fallback must respect the minimum. Manual confirmation only
         // covers a below-minimum sale if that row was already flagged.
-        var required = action.FullPlannedLot && minimum == 0 ? action.PlannedLotSize
-            : action.EnforceMinimum || !action.BelowMinimum(minimum) ? Math.Max(1, minimum) : 1;
+        var required = action.EnforceMinimum || !action.BelowMinimum(minimum) ? Math.Max(1, minimum) : 1;
         var (quantity, onRetainer) = CrystalLot.DirectFallback(action.Quantity, bag, local, required);
         if (quantity == 0)
         {

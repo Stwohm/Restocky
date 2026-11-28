@@ -36,7 +36,7 @@ public sealed class SlotPlanTests
     [InlineData(6, 6, true, false, 6)]
     [InlineData(5, 6, true, true, 0)]
     [InlineData(6, 6, true, true, 6)]
-    [InlineData(5, 0, true, false, 0)]
+    [InlineData(5, 0, true, false, 5)]
     [InlineData(5, 6, false, false, 5)]
     public void Board_and_manual_restock_respect_lot_policy(int stock, int minimum, bool automatic, bool fill, int expected)
     {
@@ -287,15 +287,15 @@ public sealed class SlotPlanTests
             new() { ItemId = Item, Target = 1 }], [a,b], bag, new ListingTracker(), (_,_) => false, (_,_) => 0,
             (id,_) => id == Item ? 2 : 0, plans);
         Assert.Equal(a.Key, Assert.Single(batch[0].Actions).RetainerKey);
-        Assert.Equal(new[] { 5, 2 }, batch[1].Actions.Select(x => x.Quantity));
-        Assert.Equal(new[] { a.Key, b.Key }, batch[1].Actions.Select(x => x.RetainerKey));
+        Assert.Equal(new[] { 5, 2, 1 }, batch[1].Actions.Select(x => x.Quantity));
+        Assert.Equal(new[] { a.Key, b.Key, b.Key }, batch[1].Actions.Select(x => x.RetainerKey));
     }
 
     [Theory]
     [InlineData(false, 0, 1)]
-    [InlineData(false, 1, 0)]
+    [InlineData(false, 1, 1)]
     [InlineData(true, 0, 0)]
-    public void Planned_low_stock_counts_occupied_slots_and_requires_a_complete_available_lot(
+    public void Planned_low_stock_counts_occupied_slots_and_lists_what_is_available(
         bool partialInSecondSlot, int keep, int expectedActions)
     {
         var a = Seller(1, "RetainerA");
@@ -318,10 +318,34 @@ public sealed class SlotPlanTests
         Assert.All(actions, action =>
         {
             Assert.Equal(a.Key, action.RetainerKey);
-            Assert.Equal(99, action.Quantity);
+            Assert.Equal(99 - keep, action.Quantity);
             Assert.True(action.FullPlannedLot);
             Assert.True(action.UnitPrice >= 130);
         });
+    }
+
+    [Theory]
+    [InlineData(0, 12)]
+    [InlineData(10, 12)]
+    [InlineData(50, 0)]
+    public void Planned_empty_slot_lists_partial_stock_unless_below_minimum(int minimum, int expected)
+    {
+        var a = Seller(1, "RetainerA");
+        var entry = new LowStockEntry { ItemId = Item, Threshold = 0, Target = 99, PerListing = 99, MinPerListing = minimum };
+        var plans = new SlotPlans { [a.Key] = [new(Item, false, 1, 99)] };
+        var bag = new CharacterSnapshot { CharacterContentId = 1, Bag = [new() { ItemId = Item, Quantity = 12 }] };
+        var result = AutoRestockPlanner.Plan([entry], [a], bag, new ListingTracker(),
+            (_, _) => false, (_, _) => 130, (_, _) => 0, plans);
+        var actions = result.SelectMany(p => p.Actions).ToList();
+        if (expected == 0)
+        {
+            Assert.Empty(actions);
+            Assert.Equal(RestockSkipReason.BelowMinimum, Assert.Single(result).SkipReason);
+            return;
+        }
+        var action = Assert.Single(actions);
+        Assert.Equal(a.Key, action.RetainerKey);
+        Assert.Equal(expected, action.Quantity);
     }
 
     [Theory]

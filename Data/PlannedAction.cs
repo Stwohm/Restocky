@@ -46,7 +46,7 @@ public sealed class PlannedAction
     {
         var local = (PlannedAction)MemberwiseClone();
         local.Quantity -= CrystalTransfers.Where(t => t.SourceKey != seller.Key).Sum(t => t.Quantity);
-        if (local.Quantity < Math.Max(1, minimum) || FullPlannedLot && minimum == 0 && local.Quantity < PlannedLotSize)
+        if (local.Quantity < Math.Max(1, minimum))
             return null;
         local.CrystalTransfers = CrystalTransfers.Where(t => t.SourceKey == seller.Key).ToArray();
         local.SourceKey = local.CrystalTransfers.FirstOrDefault()?.SourceKey ?? CharacterSnapshot.MakeKey(seller.CharacterContentId) + ".bag";

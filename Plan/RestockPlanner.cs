@@ -134,7 +134,8 @@ public static class RestockPlanner
             return Math.Min(Math.Min(perListing, limit), Math.Min(need, remaining[index]));
         }
 
-        int Required() => enforceMinimum && minimum > 0 ? minimum : fullPlannedLots && minimum == 0 ? perListing : 1;
+        // A planned slot takes any lot up to per listing; Min per listing (when set) is the only lower bound.
+        int Required() => enforceMinimum && minimum > 0 ? minimum : 1;
         void Reject(int quantity)
         {
             if (enforceMinimum && quantity < minimum) belowMinimum?.Invoke(quantity);

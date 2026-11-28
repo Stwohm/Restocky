@@ -1667,7 +1667,7 @@ public sealed unsafe partial class Executor : IDisposable
         var market = im->GetInventoryContainer(InventoryType.RetainerMarket);
         if (market == null || (action.StockRestock && !market->IsLoaded)) return false;
         if (action.FullPlannedLot && !configuration.SlotPlans.Rows(action.RetainerKey)
-                .Any(row => row.Matches(action.ItemId, action.IsHQ) && row.PerListing == action.PlannedLotSize && (action.Quantity == row.PerListing || configuration.MinimumFor(action.ItemId, action.IsHQ) > 0)))
+                .Any(row => row.Matches(action.ItemId, action.IsHQ) && row.PerListing == action.PlannedLotSize && action.Quantity <= row.PerListing))
             return false;
         var dstSlot = -1;
         if (configuration.SlotPlans.ContainsKey(action.RetainerKey))
@@ -2572,6 +2572,7 @@ public sealed unsafe partial class Executor : IDisposable
                     : Strings.RestockSkipLabel(plan.SkipReason)));
             ChatEvents.Add(new(ChatCategory.Skipped, message));
             RunHistory?.Add(new RunEntry(plan.RetainerName ?? string.Empty, RunEntryKind.RestockSkipped, message));
+            log.Information($"[Restocker] auto restock skipped item={plan.ItemId} hq={plan.IsHq} reason={plan.SkipReason}: {message}");
         }
 
         var listings = plans.SelectMany(p => p.Actions).ToList();
