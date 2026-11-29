@@ -77,6 +77,7 @@ public sealed class PlannedAction
 
     public Restocker.Market.RepriceReason Reason { get; set; } = Restocker.Market.RepriceReason.Manual;
     internal bool BypassedMaxDrop { get; set; }
+    internal bool InflatedCurrent { get; set; }
     internal bool MatchedBait { get; set; }
     internal bool MatchedPrice { get; set; }
     internal bool? ClickReviewedFloor { get; init; }

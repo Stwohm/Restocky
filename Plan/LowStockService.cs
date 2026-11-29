@@ -122,8 +122,10 @@ public sealed class LowStockService : IDisposable
         if (ours > 0) return new(ApplyFloor(e, ours), AutoRestockPriceKind.Listing);
         var offer = marketCache.CachedLowest(Plugin.Instance.MarketWatcher.HomeWorldId, e.ItemId, e.IsHq,
             configuration.MatchQuality.For(e.ItemId, e.IsHq));
-        return RestockPricing.FromCache(offer, DateTime.UtcNow, configuration.AutoRestockMaxScanAgeHours,
-            configuration.UndercutGil, configuration.EffectiveFloorFor(e.ItemId, e.IsHq, costLedger).Price) ?? default;
+        var now = DateTime.UtcNow;
+        return RestockPricing.FromCache(offer, now, configuration.AutoRestockMaxScanAgeHours,
+            configuration.UndercutGil, configuration.EffectiveFloorFor(e.ItemId, e.IsHq, costLedger).Price,
+            Plugin.Instance.ReferencePriceFor(e.ItemId, e.IsHq, now), configuration.MaxRaisePercent) ?? default;
     }
 
     internal long EffectiveFloor(uint id, bool hq) => configuration.EffectiveFloorFor(id, hq, costLedger).Price;
@@ -228,11 +230,11 @@ public sealed class LowStockService : IDisposable
             var cached = marketCache.CachedLowest(world, entry.ItemId, entry.IsHq, configuration.MatchQuality.For(entry.ItemId, entry.IsHq));
             var floor = configuration.EffectiveFloorFor(entry.ItemId, entry.IsHq, costLedger).Price;
             var fallback = RestockPricing.Resolve(null, cached, now, configuration.AutoRestockMaxScanAgeHours,
-                configuration.UndercutGil, floor, () => RestockPricing.LastSale(tracker, entry.ItemId, entry.IsHq, Cid(),
-                    world, configuration.Snapshots));
+                configuration.UndercutGil, floor, () => Plugin.Instance.LastSaleFor(entry.ItemId, entry.IsHq),
+                Plugin.Instance.ReferencePriceFor(entry.ItemId, entry.IsHq, now), configuration.MaxRaisePercent);
             if (fallback.UnitPrice > 0)
                 lines.Add(string.Format(Strings.StockCycleFallback, fallback.UnitPrice,
-                    Strings.AutoRestockPriceLabel(fallback.Kind, fallback.CacheAge)));
+                    Strings.AutoRestockPriceLabel(fallback)));
         }
         if (plan.LotNote != null) lines.Add(plan.LotNote);
         lines.Add(Strings.StockCycleSnapshot);

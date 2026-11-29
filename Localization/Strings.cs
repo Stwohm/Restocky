@@ -134,6 +134,22 @@ public static class Strings
     public static string AutoRestockIncompleteSnapshots => T("Skipped auto-restock because some retainer listings could not be read.", "一部のリテイナーの出品を読み取れなかったため、自動補充をスキップしました。", "Auto-Auffüllen übersprungen, da Gehilfenangebote nicht gelesen werden konnten.", "Réapprovisionnement auto ignoré car certaines offres des servants étaient illisibles.", "无法读取部分雇员的挂单，已跳过自动补货。", "일부 집사의 판매 목록을 읽을 수 없어 자동 보충을 건너뛰었습니다.");
     public static string LowStockListing => T("{0}: listing {1:N0} unit(s) in {2:N0} listing(s) at {3:N0}", "{0} を {1:N0} 個、{2:N0} 件で出品（単価 {3:N0}）", "{0}: {1:N0} Stück in {2:N0} Angeboten zu {3:N0}", "{0} : {1:N0} unités en {2:N0} offres à {3:N0}", "{0}：{1:N0} 件分为 {2:N0} 单上架，单价 {3:N0}", "{0}: {1:N0}개를 {2:N0}건으로 등록, 개당 {3:N0}");
 
+    internal static string InflatedCurrentReprice => T("Max drop measured from recent sales because the listing price was inflated.",
+        "出品価格が高騰していたため、値下げ上限は最近の取引価格を基準にしました。",
+        "Das Senkungslimit basiert wegen des überhöhten Angebotspreises auf jüngsten Verkäufen.",
+        "La limite de baisse se base sur les ventes récentes, car le prix de l’offre était trop élevé.",
+        "挂单价格偏高，最大跌幅按近期成交价计算。", "매물 가격이 과도하게 높아 최근 판매가를 기준으로 최대 인하폭을 계산했습니다.");
+
+    internal static string AutoRestockPriceLabel(RestockPrice price)
+        => price.Kind == AutoRestockPriceKind.ReferenceCap && price.CappedQuote is { } quote
+            ? string.Format(T("Market price {0:N0} is far above recent sales around {1:N0}. Priced from recent sales.",
+                "相場 {0:N0} は最近の取引価格（約 {1:N0}）を大きく上回るため、最近の取引を基準にしました。",
+                "Der Marktpreis {0:N0} liegt deutlich über jüngsten Verkäufen um {1:N0}. Preis auf Basis jüngster Verkäufe.",
+                "Le prix du marché de {0:N0} dépasse largement les ventes récentes autour de {1:N0}. Prix basé sur les ventes récentes.",
+                "市场价 {0:N0} 远高于近期成交价（约 {1:N0}）。已按近期成交价定价。",
+                "시장가 {0:N0}은(는) 최근 판매가 약 {1:N0}보다 훨씬 높습니다. 최근 판매가를 기준으로 책정했습니다."), quote.Market, quote.Reference)
+            : AutoRestockPriceLabel(price.Kind, price.CacheAge);
+
     internal static string AutoRestockPriceLabel(AutoRestockPriceKind kind, System.TimeSpan age = default) => kind switch
     {
         AutoRestockPriceKind.Listing => T("current listing", "現在の出品", "aktuelles Angebot", "offre actuelle", "当前挂单", "현재 매물"),
@@ -142,6 +158,7 @@ public static class Strings
             ? string.Format(T("cache {0}h old", "{0} 時間前のキャッシュ", "Cache ({0} Std. alt)", "cache de {0} h", "{0} 小时前的缓存", "{0}시간 전 캐시"), (int)age.TotalHours)
             : string.Format(T("cache {0}m old", "{0} 分前のキャッシュ", "Cache ({0} Min. alt)", "cache de {0} min", "{0} 分钟前的缓存", "{0}분 전 캐시"), (int)age.TotalMinutes),
         AutoRestockPriceKind.LastSale => T("last sale", "前回の販売", "letzter Verkauf", "dernière vente", "最近成交", "최근 판매"),
+        AutoRestockPriceKind.ReferenceCap => T("recent sale price", "最近の取引価格", "jüngster Verkaufspreis", "prix de vente récent", "近期成交价", "최근 판매가"),
         AutoRestockPriceKind.Manual => RunManualPrice,
         AutoRestockPriceKind.UnknownListingPrice => T("current listing price unavailable", "現在の出品価格が不明", "aktueller Angebotspreis unbekannt", "prix de l’offre actuelle inconnu", "无法读取当前挂单价格", "현재 매물 가격을 알 수 없음"),
         AutoRestockPriceKind.NoMarketOrSale => T("no eligible market price or recorded sale price", "対象の相場や販売価格の記録なし", "kein passender Markt- oder Verkaufspreis", "aucun prix de marché ou de vente applicable", "没有适用的行情或成交价", "적용 가능한 시세 또는 판매가 없음"),

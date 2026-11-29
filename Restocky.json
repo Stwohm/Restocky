@@ -13,5 +13,5 @@
     "list"
   ],
   "RepoUrl": "https://github.com/Stwohm/Restocky",
-  "Changelog": "0.3.18.0 — Fixed market searches losing their first page on later bell visits. The Retainer board reads loaded crystal balances, offers currently listed items for direct slot assignment, and supports ordered Overflow listings in free slots after reservations."
+  "Changelog": "0.3.18.1 — Restock uses recent same-quality sales when market offers are unusually high. Repricing measures the maximum drop from recent sales when the current listing is inflated, keeping the guard for steep drops."
 }

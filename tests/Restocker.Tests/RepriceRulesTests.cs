@@ -11,6 +11,46 @@ public class RepriceRulesTests
 {
     private static readonly RepriceSettings Default = new();
 
+    [Fact]
+    public void Inflated_asking_price_can_drop_back_to_the_recent_sale_price()
+    {
+        var plan = AutoRepricePlanner.Plan("k", "R", [new(0, 50973, false, 1, 149_999)],
+            (_, _) => [new(60_000, "Rival", 1)], (_, _) => 0, Default, DateTime.UtcNow,
+            referencePriceFor: (item, hq) => item == 50973 && !hq ? 60_000 : null);
+
+        var action = Assert.Single(plan.Actions);
+        Assert.Equal(59_999, action.UnitPrice);
+        Assert.True(action.BypassedMaxDrop);
+        Assert.True(action.InflatedCurrent);
+        Assert.Empty(plan.NotApplied);
+    }
+
+    [Theory]
+    [InlineData(149_999, 20_000, 60_000L)]
+    [InlineData(149_999, 41_999, 60_000L)]
+    [InlineData(60_000, 30_000, 60_000L)]
+    [InlineData(149_999, 59_999, null)]
+    public void Reference_preserves_max_drop_for_crashes_and_ordinary_listings(long current, long target, long? reference)
+    {
+        var decision = RepriceRules.Decide(current, [target + 1], 0, Default, referencePrice: reference);
+
+        Assert.Equal(RepriceReason.MaxDrop, decision.Reason);
+        Assert.False(decision.Apply);
+        Assert.False(decision.BypassedMaxDrop);
+    }
+
+    [Fact]
+    public void Reference_accepts_the_exact_drop_boundary_without_changing_max_raise()
+    {
+        var drop = RepriceRules.Decide(149_999, [42_001], 0, Default, referencePrice: 60_000);
+        var raise = RepriceRules.Decide(149_999, [200_001], 0, Default, referencePrice: 60_000);
+
+        Assert.True(drop.Apply);
+        Assert.True(drop.BypassedMaxDrop);
+        Assert.Equal(RepriceReason.MaxRaise, raise.Reason);
+        Assert.False(raise.Apply);
+    }
+
     [Theory]
     [InlineData(200, false)]
     [InlineData(950, true)]

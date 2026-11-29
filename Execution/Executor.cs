@@ -1066,6 +1066,7 @@ public sealed unsafe partial class Executor : IDisposable
         var key = ActiveRetainerKey();
         var since = JobFetchStartUtc;
         var allListings = correction ? ReadLiveListings() : live;
+        var now = DateTime.UtcNow;
         var plan = AutoRepricePlanner.Plan(
             key,
             job.RetainerName,
@@ -1076,7 +1077,7 @@ public sealed unsafe partial class Executor : IDisposable
             (itemId, hq) => configuration.EffectiveFloorFor(itemId, hq, costLedger, key,
                 allListings.Where(l => l.ItemId == itemId && l.IsHQ == hq).Sum(l => (long)l.Quantity)).Price,
             configuration.ToRepriceSettings(),
-            DateTime.UtcNow,
+            now,
             configuration.IsHeld,
             (listing, decision, offers, dropped) =>
             {
@@ -1086,6 +1087,7 @@ public sealed unsafe partial class Executor : IDisposable
                     DateTime.UtcNow, decision, matchQuality, dropped);
                 var competitor = MarketOfferFormat.RepriceCompetitor(offers, matchQuality, decision.LowestCompetitor);
                 var reason = RepriceRules.ReasonCode(decision.Reason);
+                if (decision.InflatedCurrent) reason += ", inflated_current";
                 var details = $"{job.RetainerName} slot={listing.Slot} item={listing.ItemId} hq={listing.IsHQ} old={listing.UnitPrice:N0} {competitor} target={decision.NewPrice:N0}";
                 if (decision.Reason is RepriceReason.MaxDrop or RepriceReason.MaxRaise or RepriceReason.Error)
                     log.Warning($"[Restocker] not applied ({reason}): {details}");
@@ -1094,7 +1096,8 @@ public sealed unsafe partial class Executor : IDisposable
             },
             baitMatches.IncludeBaitForPlan,
             MarketFetchTimedOut,
-            PriceMatches.ForPlan, PriceMatches.ReviewedFloor);
+            PriceMatches.ForPlan, PriceMatches.ReviewedFloor,
+            (item, hq) => Plugin.Instance.ReferencePriceFor(item, hq, now));
 
         if (correction)
         {
@@ -1407,7 +1410,10 @@ public sealed unsafe partial class Executor : IDisposable
 
         if (action.MatchedBait) baitMatches.Consume(action.ItemId, action.IsHQ);
         else if (Mode == ExecutionMode.FullCycle) PriceMatches.Consume(action.ItemId, action.IsHQ);
-        var detail = action.MatchedPrice ? " · matched" : action.BypassedMaxDrop ? " · matched bait" : "";
+        var detail = action.InflatedCurrent ? $" · {Strings.InflatedCurrentReprice}"
+            : action.MatchedPrice ? " · matched" : action.BypassedMaxDrop ? " · matched bait" : "";
+        if (action.InflatedCurrent)
+            log.Information($"[Restocker] reprice confirmed (inflated_current): item={action.ItemId} hq={action.IsHQ} {action.OldPrice:N0} -> {price:N0}");
         ChatEvents.Add(new(ChatCategory.Prices, detail, action.ItemId, action.IsHQ, CurrentJob.RetainerName,
             action.OldPrice, price));
 

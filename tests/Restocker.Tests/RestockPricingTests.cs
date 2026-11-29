@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using Restocker.Data;
 using Restocker.Market;
 using Restocker.Plan;
@@ -8,6 +9,39 @@ namespace Restocker.Tests;
 public sealed class RestockPricingTests
 {
     private static readonly DateTime Now = new(2026, 11, 23, 12, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void Majestic_polish_relists_near_recent_sales_when_the_board_is_inflated()
+    {
+        var sales = Enumerable.Range(1, 5).Select(i => new MarketSale(50973, false, i, 59_985, Now.AddHours(-i)));
+        var reference = ReferencePrice.For(50973, false, sales, null, Now);
+        var price = RestockPricing.Resolve(150_000, null, Now, 6, 1, 0, () => null, reference);
+        Assert.Equal(59_985, price.UnitPrice);
+        Assert.Equal(AutoRestockPriceKind.ReferenceCap, price.Kind);
+        Assert.Equal((149_999L, 59_985L), price.CappedQuote);
+    }
+
+    [Theory]
+    [InlineData(62_000, 60_000L, 61_999)]
+    [InlineData(78_001, 60_000L, 78_000)]
+    [InlineData(150_000, null, 149_999)]
+    public void Preserves_market_price_within_the_ceiling_or_without_a_reference(long lowest, long? reference, long expected)
+    {
+        var price = RestockPricing.Resolve(lowest, null, Now, 6, 1, 0, () => null, reference);
+        Assert.Equal(new RestockPrice(expected, AutoRestockPriceKind.LiveMarket), price);
+    }
+
+    [Fact]
+    public void Capped_cached_quote_uses_the_configured_threshold_and_listing_floor()
+    {
+        var price = RestockPricing.Resolve(null, (62_000, Now.AddHours(-1)), Now, 6, 1, 60_500,
+            () => null, reference: 60_000, maxRaisePercent: 2);
+
+        Assert.Equal(60_500, price.UnitPrice);
+        Assert.Equal(AutoRestockPriceKind.ReferenceCap, price.Kind);
+        Assert.Equal((61_999L, 60_000L), price.CappedQuote);
+        Assert.Equal(TimeSpan.FromHours(1), price.CacheAge);
+    }
 
     [Fact]
     public void Applies_floor_to_lowest_positive_current_listing()

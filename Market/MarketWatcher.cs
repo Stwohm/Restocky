@@ -26,6 +26,8 @@ public sealed unsafe class MarketWatcher : IDisposable
 
     internal uint HomeWorldId => objectTable.LocalPlayer?.HomeWorld.RowId ?? 0;
     internal IEnumerable<KeyValuePair<(uint WorldId, uint ItemId), MarketSaleScan>> SaleHistory => saleHistory;
+    internal IReadOnlyList<MarketSale> SalesFor(uint worldId, uint itemId)
+        => saleHistory.TryGetValue((worldId, itemId), out var scan) ? scan.Sales : [];
 
     /// <summary>
     /// Fork: fired for answers that belong to our own fetch (expected item set), i.e. the home
@@ -147,6 +149,7 @@ public sealed unsafe class MarketWatcher : IDisposable
 
         var sales = history.HistoryListings
             .Where(s => s.SalePrice > 0 && s.Quantity is > 0 and <= int.MaxValue)
+            // Dalamud's SalePrice is already per unit, including for stacks.
             .Select(s => new MarketSale(itemId, s.IsHq, (int)s.Quantity, s.SalePrice, s.PurchaseTime, s.BuyerName))
             .ToArray();
         saleHistory[(homeWorld, itemId)] = new MarketSaleScan(received, sales);

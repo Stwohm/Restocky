@@ -101,13 +101,15 @@ public sealed class ConfirmDialog
                 if (a.Kind == PlannedActionKind.Reprice)
                 {
                     ImGui.BulletText($"{name} #{a.ListingIndex} → {a.UnitPrice:N0} g");
-                    var config = Plugin.Configuration;
-                    if (RepriceRules.LimitExceeded(a.OldPrice, a.UnitPrice, config.MaxDropPercent, config.MaxRaisePercent) is { } reason)
+                    var (limit, dropReference) = Plugin.Instance.CheckRepriceLimits(a.RetainerKey, a.ItemId, a.IsHQ, a.OldPrice, a.UnitPrice);
+                    if (limit is { } reason)
                     {
                         ImGui.PushStyleColor(ImGuiCol.Text, RepriceTab.WarningColor(reason));
-                        ImGui.TextWrapped(Strings.PriceWarning(reason, a.OldPrice, a.UnitPrice));
+                        ImGui.TextWrapped(Strings.PriceWarning(reason, dropReference ?? a.OldPrice, a.UnitPrice));
                         ImGui.PopStyleColor();
                     }
+                    else if (dropReference.HasValue)
+                        ImGui.TextWrapped(Strings.InflatedCurrentReprice);
                 }
                 else if (a.TopUp is { } topUp)
                 {

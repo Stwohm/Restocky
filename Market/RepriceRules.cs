@@ -41,7 +41,7 @@ public sealed class RepriceSettings
 {
     public int UndercutGil { get; init; } = 1;
 
-    /// <summary>Skip (do not apply) when the new price is more than this % below the current one. 0 disables.</summary>
+    /// <summary>Skip when the new price is more than this % below the current price or its sales reference. 0 disables.</summary>
     public double MaxDropPercent { get; init; } = 30;
     public double MaxRaisePercent { get; init; } = 30;
 
@@ -58,6 +58,7 @@ public readonly record struct RepriceDecision(
     // Fork: manual prefill keeps the proposed price for either guarded change.
     public bool MarkForReview => Reason is RepriceReason.MaxDrop or RepriceReason.MaxRaise;
     public bool BypassedMaxDrop { get; init; }
+    internal bool InflatedCurrent { get; init; }
     internal bool MatchedBait { get; init; }
     internal bool MatchedPrice { get; init; }
     internal long ClampedFloor { get; init; }
@@ -96,7 +97,7 @@ public static class RepriceRules
         long floor,
         RepriceSettings settings,
         bool includeBait = false,
-        long? reviewedPrice = null, bool reviewedFloor = false)
+        long? reviewedPrice = null, bool reviewedFloor = false, long? referencePrice = null)
     {
         if (competitorPricesAscending.Count == 0)
             return new RepriceDecision(currentPrice, false, RepriceReason.NoCompetitor, 0);
@@ -122,7 +123,8 @@ public static class RepriceRules
             return new RepriceDecision(target, false, RepriceReason.NoChange, picked) { ClampedFloor = reason == RepriceReason.Floor ? floor : 0 };
 
         var clampedFloor = reason == RepriceReason.Floor ? floor : 0;
-        if (LimitExceeded(currentPrice, target, settings.MaxDropPercent, settings.MaxRaisePercent) is { } limit)
+        var (guard, dropReference) = CheckLimits(currentPrice, target, settings.MaxDropPercent, settings.MaxRaisePercent, referencePrice);
+        if (guard is { } limit)
         {
             if (matchedBait && limit == RepriceReason.MaxDrop)
                 return new RepriceDecision(target, true, reason, picked) { BypassedMaxDrop = true, MatchedBait = true, ClampedFloor = clampedFloor };
@@ -134,10 +136,25 @@ public static class RepriceRules
             return new RepriceDecision(target, false, limit, picked) { ClampedFloor = clampedFloor };
         }
 
-        return new RepriceDecision(target, true, reason, picked) { MatchedBait = matchedBait, ClampedFloor = clampedFloor };
+        return new RepriceDecision(target, true, reason, picked)
+        {
+            BypassedMaxDrop = dropReference.HasValue,
+            InflatedCurrent = dropReference.HasValue,
+            MatchedBait = matchedBait,
+            ClampedFloor = clampedFloor,
+        };
     }
 
-    // Fork: the editor and confirmation check the actual proposal, including manual edits.
+    // The editor and confirmation also check the actual proposal, including manual edits.
+    internal static (RepriceReason? Limit, long? DropReference) CheckLimits(
+        long current, long proposed, double maxDrop, double maxRaise, long? reference)
+    {
+        var limit = LimitExceeded(current, proposed, maxDrop, maxRaise);
+        if (limit == RepriceReason.MaxDrop && reference is { } basis && ReferencePrice.IsInflated(current, basis, maxRaise))
+            return (LimitExceeded(basis, proposed, maxDrop, 0), basis);
+        return (limit, null);
+    }
+
     public static RepriceReason? LimitExceeded(long current, long proposed, double maxDrop, double maxRaise)
     {
         if (current <= 0 || proposed <= 0) return null;

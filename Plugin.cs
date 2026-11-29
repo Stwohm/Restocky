@@ -16,6 +16,7 @@ using Restocker.Windows;
 using Restocker.Localization;
 using Restocker.Execution;
 using Restocker.Market;
+using Restocker.Plan;
 
 namespace Restocker;
 
@@ -406,6 +407,29 @@ public sealed class Plugin : IDalamudPlugin
 
     /// <summary>Executor 用: 自動 fetch 中に「期待アイテム」フィルタを設定。</summary>
     public void SetMarketWatcherExpected(uint itemId, bool isHq) => MarketWatcher.SetExpectedItem(itemId, isHq);
+
+    internal ListingRecord? LastSaleFor(uint itemId, bool hq)
+        => RestockPricing.LastSale(Tracker.Tracker, itemId, hq, PlayerState.ContentId,
+            MarketWatcher.HomeWorldId, Configuration.Snapshots);
+
+    internal long? ReferencePriceFor(uint itemId, bool hq, DateTime now, string? retainerKey = null)
+    {
+        var world = MarketWatcher.HomeWorldId;
+        if (retainerKey != null && Configuration.Snapshots.TryGetValue(retainerKey, out var snapshot)
+            && snapshot.WorldId != 0 && snapshot.WorldId != world) return null;
+        return ReferencePrice.For(itemId, hq, MarketWatcher.SalesFor(world, itemId), LastSaleFor(itemId, hq), now);
+    }
+
+    internal (RepriceReason? Limit, long? DropReference) CheckRepriceLimits(
+        string retainerKey, uint itemId, bool hq, long current, long proposed)
+    {
+        var maxDrop = Configuration.MaxDropPercent;
+        var maxRaise = Configuration.MaxRaisePercent;
+        var limit = RepriceRules.LimitExceeded(current, proposed, maxDrop, maxRaise);
+        return limit == RepriceReason.MaxDrop
+            ? RepriceRules.CheckLimits(current, proposed, maxDrop, maxRaise, ReferencePriceFor(itemId, hq, DateTime.UtcNow, retainerKey))
+            : (limit, null);
+    }
 
     public void ClearMarketWatcherExpected() => MarketWatcher.ClearExpectedItem();
 }

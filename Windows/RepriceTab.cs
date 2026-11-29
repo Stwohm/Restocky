@@ -204,6 +204,8 @@ public sealed class RepriceTab
         var result = new List<PlannedAction>();
         foreach (var p in pendingPlans)
         {
+            var (guard, dropReference) = Plugin.Instance.CheckRepriceLimits(p.RetainerKey, p.ItemId, p.IsHQ, p.OldPrice, p.NewPrice);
+            var inflatedCurrent = guard == null && dropReference.HasValue;
             result.Add(new PlannedAction
             {
                 Kind = PlannedActionKind.Reprice,
@@ -215,6 +217,8 @@ public sealed class RepriceTab
                 ListingIndex = p.ListingIndex,
                 OldPrice = p.OldPrice,
                 Reason = p.ClampedToFloor ? RepriceReason.Floor : RepriceReason.Manual,
+                BypassedMaxDrop = inflatedCurrent,
+                InflatedCurrent = inflatedCurrent,
             });
         }
         return result;
@@ -357,6 +361,7 @@ public sealed class RepriceTab
         var sheet = Plugin.DataManager.GetExcelSheet<Item>();
 
         var settings = configuration.ToRepriceSettings(undercut);
+        var now = DateTime.UtcNow;
         var baitPrices = executor.LastBaitPricesFor(snap.Key);
         Plugin.Log.Information($"[Restocker] reprice apply: retainer={snap.RetainerName} listings={snap.Listings.Count} undercut={undercut}");
 
@@ -374,7 +379,8 @@ public sealed class RepriceTab
             var offers = !held && freshData ? marketCache.GetOffers(listing.ItemId, listing.IsHQ, matchQuality) : [];
             var decision = held || !freshData
                 ? new RepriceDecision(listing.UnitPrice, false, held ? RepriceReason.Held : timedOut ? RepriceReason.NoData : RepriceReason.Error, 0)
-                : RepriceRules.Decide(listing.UnitPrice, offers.Select(o => o.Price).ToArray(), floor.Price, settings);
+                : RepriceRules.Decide(listing.UnitPrice, offers.Select(o => o.Price).ToArray(), floor.Price, settings,
+                    referencePrice: Plugin.Instance.ReferencePriceFor(listing.ItemId, listing.IsHQ, now, snap.Key));
             var lowest = decision.LowestCompetitor;
             var dropped = BaitFinder.Dropped(offers, lowest);
             Plugin.Instance.ListingScans.RecordDecision(snap.Key, listing.ListingIndex, listing.ItemId, listing.IsHQ,
@@ -497,8 +503,13 @@ public sealed class RepriceTab
         var previous = scans.GetDecision(plan.RetainerKey, plan.ListingIndex, plan.ItemId, plan.IsHQ);
         if (previous?.Decision.NewPrice != plan.NewPrice)
         {
-            var guard = RepriceRules.LimitExceeded(plan.OldPrice, plan.NewPrice, configuration.MaxDropPercent, configuration.MaxRaisePercent);
-            var decision = new RepriceDecision(plan.NewPrice, true, guard ?? RepriceReason.Manual, 0);
+            var (guard, dropReference) = Plugin.Instance.CheckRepriceLimits(plan.RetainerKey, plan.ItemId, plan.IsHQ, plan.OldPrice, plan.NewPrice);
+            var inflatedCurrent = guard == null && dropReference.HasValue;
+            var decision = new RepriceDecision(plan.NewPrice, true, guard ?? RepriceReason.Manual, 0)
+            {
+                BypassedMaxDrop = inflatedCurrent,
+                InflatedCurrent = inflatedCurrent,
+            };
             scans.RecordDecision(plan.RetainerKey, plan.ListingIndex, plan.ItemId, plan.IsHQ, DateTime.UtcNow,
                 decision, configuration.MatchQuality.For(plan.ItemId, plan.IsHQ), []);
         }
@@ -588,7 +599,7 @@ public sealed class RepriceTab
             DrawUndercutters(snap, l);
             ImGui.TableNextColumn();
             var editKey = EditKey(snap.Key, l);
-            DrawPriceInput(editKey, l);
+            DrawPriceInput(snap.Key, editKey, l);
             ImGui.TableNextColumn();
             DrawPriceDecision(snap.Key, l, now);
             ImGui.TableNextColumn();
@@ -869,11 +880,11 @@ public sealed class RepriceTab
     internal static System.Numerics.Vector4 WarningColor(RepriceReason reason) =>
         reason == RepriceReason.MaxRaise ? new(1f, 0.88f, 0.2f, 1f) : new(1f, 0.55f, 0.2f, 1f);
 
-    private void DrawPriceInput(string key, ListingEntry listing)
+    private void DrawPriceInput(string retainerKey, string key, ListingEntry listing)
     {
         var current = listing.UnitPrice;
         var v = editedPrice.GetValueOrDefault(key).Price;
-        var warning = RepriceRules.LimitExceeded(current, v, configuration.MaxDropPercent, configuration.MaxRaisePercent);
+        var (warning, dropReference) = Plugin.Instance.CheckRepriceLimits(retainerKey, listing.ItemId, listing.IsHQ, current, v);
         if (warning.HasValue) ImGui.PushStyleColor(ImGuiCol.Text, WarningColor(warning.Value));
         ImGui.SetNextItemWidth(-1);
         // Fork: InputScalar with null step refs crashes in Dalamud's binding; game prices fit in int.
@@ -892,7 +903,9 @@ public sealed class RepriceTab
         if (floor.Price > 0)
             ImGui.TextUnformatted(string.Format(floor.FromCost ? Strings.CostFloorTooltip : Strings.ManualFloorTooltip, floor.Price));
         if (warning.HasValue)
-            ImGui.TextUnformatted(Strings.PriceWarning(warning.Value, current, v));
+            ImGui.TextUnformatted(Strings.PriceWarning(warning.Value, dropReference ?? current, v));
+        else if (dropReference.HasValue)
+            ImGui.TextUnformatted(Strings.InflatedCurrentReprice);
         ImGui.EndTooltip();
     }
 
@@ -917,7 +930,8 @@ public sealed class RepriceTab
             {
                 var floor = configuration.EffectiveFloorFor(l.ItemId, l.IsHQ, costLedger);
                 var decision = RepriceRules.Decide(l.UnitPrice, [bait], floor.Price,
-                    configuration.ToRepriceSettings(undercutDelta), includeBait: true);
+                    configuration.ToRepriceSettings(undercutDelta), includeBait: true,
+                    referencePrice: Plugin.Instance.ReferencePriceFor(l.ItemId, l.IsHQ, DateTime.UtcNow, snap.Key));
                 editedPrice[key] = (decision.NewPrice, floor.FromCost && decision.Reason == RepriceReason.Floor);
                 Plugin.Instance.ListingScans.RecordDecision(snap.Key, l.ListingIndex, l.ItemId, l.IsHQ, DateTime.UtcNow,
                     decision.MarkForReview ? decision with { Apply = true } : decision, configuration.MatchQuality.For(l.ItemId, l.IsHQ), []);

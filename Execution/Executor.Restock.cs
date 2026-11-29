@@ -47,8 +47,10 @@ public sealed unsafe partial class Executor
         if (!restockPrices.TryGetValue(key, out var price))
         {
             var floor = AutoRestockFloor(action.ItemId, action.IsHQ);
-            if (autoRestockPass || RestockPricing.FromCache(CachedRestockLowest(action), DateTime.UtcNow,
-                configuration.AutoRestockMaxScanAgeHours, configuration.UndercutGil, floor) is not { } cached)
+            var now = DateTime.UtcNow;
+            if (autoRestockPass || RestockPricing.FromCache(CachedRestockLowest(action), now,
+                configuration.AutoRestockMaxScanAgeHours, configuration.UndercutGil, floor,
+                Plugin.Instance.ReferencePriceFor(action.ItemId, action.IsHQ, now), configuration.MaxRaisePercent) is not { } cached)
             {
                 OpenRestockContext(action);
                 return false;
@@ -205,10 +207,11 @@ public sealed unsafe partial class Executor
         var world = Plugin.Instance.MarketWatcher.HomeWorldId;
         var lowest = live != null && live.WorldId == world
             ? live.Lowest(action.IsHQ, configuration.MatchQuality.For(action.ItemId, action.IsHQ)) : (long?)null;
-        return RestockPricing.Resolve(lowest, CachedRestockLowest(action), DateTime.UtcNow,
+        var now = DateTime.UtcNow;
+        return RestockPricing.Resolve(lowest, CachedRestockLowest(action), now,
             configuration.AutoRestockMaxScanAgeHours, configuration.UndercutGil, AutoRestockFloor(action.ItemId, action.IsHQ),
-            () => RestockPricing.LastSale(Plugin.Instance.Tracker.Tracker, action.ItemId, action.IsHQ,
-                Plugin.PlayerState.ContentId, world, configuration.Snapshots));
+            () => Plugin.Instance.LastSaleFor(action.ItemId, action.IsHQ),
+            Plugin.Instance.ReferencePriceFor(action.ItemId, action.IsHQ, now), configuration.MaxRaisePercent);
     }
 
     private void CompleteListing(RestockSkipReason reason = RestockSkipReason.None)
@@ -237,10 +240,12 @@ public sealed unsafe partial class Executor
             }
             var price = action.ResolveRestockPrice ? restockPrices[key]
                 : action.RestockPrice ?? new RestockPrice(action.UnitPrice, AutoRestockPriceKind.Listing);
+            if (price.Kind == AutoRestockPriceKind.ReferenceCap)
+                log.Information($"[Restocker] restock item={action.ItemId} hq={action.IsHQ} @ {price.UnitPrice:N0}: {Strings.AutoRestockPriceLabel(price)}");
             RunHistory?.Add(new RunEntry(CurrentJob.RetainerName, RunEntryKind.Restocked,
                 RestockedMessage(action.ItemId, action.IsHQ, action.Quantity, price)));
             ChatEvents.Add(new(ChatCategory.Restocked,
-                $"×{action.Quantity:N0} @ {price.UnitPrice:N0} · {Strings.AutoRestockPriceLabel(price.Kind, price.CacheAge)}",
+                $"×{action.Quantity:N0} @ {price.UnitPrice:N0} · {Strings.AutoRestockPriceLabel(price)}",
                 action.ItemId, action.IsHQ, CurrentJob.RetainerName));
         }
 
@@ -276,5 +281,5 @@ public sealed unsafe partial class Executor
 
     private static string RestockedMessage(uint itemId, bool isHq, int quantity, RestockPrice price)
         => string.Format(Strings.AutoRestocked, AutoRestockItemName(itemId, isHq), quantity,
-            price.UnitPrice, Strings.AutoRestockPriceLabel(price.Kind, price.CacheAge));
+            price.UnitPrice, Strings.AutoRestockPriceLabel(price));
 }

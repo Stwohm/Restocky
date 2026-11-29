@@ -43,7 +43,8 @@ public static class AutoRepricePlanner
         Func<uint, bool, bool>? includeBaitForPlan = null,
         Func<uint, bool>? marketTimedOut = null,
         Func<uint, bool, long?>? reviewedPrice = null,
-        Func<uint, bool, bool>? reviewedFloor = null)
+        Func<uint, bool, bool>? reviewedFloor = null,
+        Func<uint, bool, long?>? referencePriceFor = null)
     {
         var result = new Result();
         foreach (var l in listings)
@@ -83,7 +84,8 @@ public static class AutoRepricePlanner
                 foreach (var o in offers) prices.Add(o.Price);
                 prices.Sort();
                 d = RepriceRules.Decide(l.UnitPrice, prices, floorFor(l.ItemId, l.IsHQ), settings, includeBait,
-                    reviewedPrice?.Invoke(l.ItemId, l.IsHQ), reviewedFloor?.Invoke(l.ItemId, l.IsHQ) == true);
+                    reviewedPrice?.Invoke(l.ItemId, l.IsHQ), reviewedFloor?.Invoke(l.ItemId, l.IsHQ) == true,
+                    referencePriceFor?.Invoke(l.ItemId, l.IsHQ));
                 undercutters = MarketOfferFormat.Undercutters(offers, l.UnitPrice);
                 dropped = BaitFinder.Dropped(offers, d.LowestCompetitor);
                 if (dropped.Count > 0)
@@ -111,6 +113,7 @@ public static class AutoRepricePlanner
                     LowestCompetitor = d.LowestCompetitor,
                     Reason = d.Reason,
                     BypassedMaxDrop = d.BypassedMaxDrop,
+                    InflatedCurrent = d.InflatedCurrent,
                     MatchedBait = d.MatchedBait,
                     MatchedPrice = d.MatchedPrice,
                     ClampedFloor = d.ClampedFloor,

@@ -6,9 +6,12 @@ using Restocker.Market;
 
 namespace Restocker.Plan;
 
-internal enum AutoRestockPriceKind { Pending, Listing, LiveMarket, Cache, LastSale, UnknownListingPrice, NoMarketOrSale, OutOfRange, Manual }
+internal enum AutoRestockPriceKind { Pending, Listing, LiveMarket, Cache, LastSale, UnknownListingPrice, NoMarketOrSale, OutOfRange, Manual, ReferenceCap }
 
-internal readonly record struct RestockPrice(long UnitPrice, AutoRestockPriceKind Kind, TimeSpan CacheAge = default);
+internal readonly record struct RestockPrice(long UnitPrice, AutoRestockPriceKind Kind, TimeSpan CacheAge = default)
+{
+    internal (long Market, long Reference)? CappedQuote { get; init; }
+}
 
 internal static class RestockPricing
 {
@@ -19,20 +22,22 @@ internal static class RestockPricing
     }
 
     internal static RestockPrice? FromCache((long Lowest, DateTime UpdatedUtc)? cached, DateTime nowUtc,
-        int maxScanAgeHours, int undercutGil, long floor)
+        int maxScanAgeHours, int undercutGil, long floor, long? reference = null, double maxRaisePercent = 30)
     {
         if (cached is not { Lowest: > 0 } market || market.UpdatedUtc > nowUtc) return null;
         var age = nowUtc - market.UpdatedUtc;
         if (age.TotalHours >= maxScanAgeHours) return null;
-        return FromMarket(market.Lowest, undercutGil, floor, AutoRestockPriceKind.Cache) with { CacheAge = age };
+        return FromMarket(market.Lowest, undercutGil, floor, AutoRestockPriceKind.Cache, reference, maxRaisePercent) with { CacheAge = age };
     }
 
     // A null live lowest means the search failed. Zero means the game returned no eligible offers.
     internal static RestockPrice Resolve(long? liveLowest, (long Lowest, DateTime UpdatedUtc)? cached,
-        DateTime nowUtc, int maxScanAgeHours, int undercutGil, long floor, Func<ListingRecord?> lastSale)
+        DateTime nowUtc, int maxScanAgeHours, int undercutGil, long floor, Func<ListingRecord?> lastSale,
+        long? reference = null, double maxRaisePercent = 30)
     {
-        if (liveLowest is > 0) return FromMarket(liveLowest.Value, undercutGil, floor, AutoRestockPriceKind.LiveMarket);
-        if (liveLowest == null && FromCache(cached, nowUtc, maxScanAgeHours, undercutGil, floor) is { } cache)
+        if (liveLowest is > 0)
+            return FromMarket(liveLowest.Value, undercutGil, floor, AutoRestockPriceKind.LiveMarket, reference, maxRaisePercent);
+        if (liveLowest == null && FromCache(cached, nowUtc, maxScanAgeHours, undercutGil, floor, reference, maxRaisePercent) is { } cache)
             return cache;
         var sale = lastSale();
         var price = sale == null ? 0 : SaleUnitPrice(sale);
@@ -49,10 +54,16 @@ internal static class RestockPricing
                 || (worldId != 0 && seller.WorldId == worldId))));
     }
 
-    private static RestockPrice FromMarket(long lowest, int undercutGil, long floor, AutoRestockPriceKind kind)
-        => WithFloor(Math.Max(1, lowest - Math.Max(0, undercutGil)), floor, kind);
+    private static RestockPrice FromMarket(long lowest, int undercutGil, long floor, AutoRestockPriceKind kind,
+        long? reference, double maxRaisePercent)
+    {
+        var proposed = Math.Max(1, lowest - Math.Max(0, undercutGil));
+        if (reference is { } salePrice && ReferencePrice.IsInflated(proposed, salePrice, maxRaisePercent))
+            return WithFloor(salePrice, floor, AutoRestockPriceKind.ReferenceCap) with { CappedQuote = (proposed, salePrice) };
+        return WithFloor(proposed, floor, kind);
+    }
 
-    private static long SaleUnitPrice(ListingRecord sale)
+    internal static long SaleUnitPrice(ListingRecord sale)
     {
         if (sale.Quantity <= 0) return 0;
         if (sale.SoldGrossGil is > 0) return sale.SoldGrossGil.Value / sale.Quantity;
