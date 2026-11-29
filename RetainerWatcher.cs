@@ -281,6 +281,28 @@ public sealed unsafe class RetainerWatcher : IDisposable
             && character.Bag.Where(i => i.ContainerId == (uint)InventoryType.Crystals && i.ItemId == itemId).Sum(i => i.Quantity) == expectedCharacter;
     }
 
+    internal static int? LoadedCrystalBalance(uint itemId, ulong? retainerId)
+    {
+        var im = InventoryManager.Instance();
+        if (im == null) return null;
+        if (retainerId.HasValue)
+        {
+            var manager = RetainerManager.Instance();
+            if (manager == null || !manager->IsReady) return null;
+            var active = manager->GetActiveRetainer();
+            if (active == null || active->RetainerId != retainerId.Value) return null;
+        }
+        var container = im->GetInventoryContainer(retainerId.HasValue ? InventoryType.RetainerCrystals : InventoryType.Crystals);
+        if (container == null || !container->IsLoaded || container->Size == 0) return null;
+        for (var i = 0; i < container->Size; i++)
+        {
+            var slot = container->GetInventorySlot(i);
+            if (slot == null) return null;
+            if (slot->ItemId == itemId) return slot->Quantity;
+        }
+        return 0;
+    }
+
     private Dictionary<uint, List<InventoryEntry>> ReadContainers(InventoryType[] types)
     {
         var result = new Dictionary<uint, List<InventoryEntry>>();

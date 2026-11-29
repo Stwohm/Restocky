@@ -258,6 +258,8 @@ public sealed partial class LowStockTab
             if (collapsed && !(selectLow && low)) return;
             var chosenPrice = autoPrice || !ready || !e.Enabled ? default : restockPrice.TryGetValue(key, out var rp) ? rp : service.PriceForRestock(e);
             var actions = ready && e.Enabled ? service.PlanRestock(e, to, autoPrice ? 1 : chosenPrice.UnitPrice, allowTopUps: !autoPrice) : [];
+            if (ready && e.Enabled)
+                actions.AddRange(service.PlanOverflow(configuration.OverflowRows(cid).Where(r => r.Matches(e.ItemId, e.IsHq)), actions));
             var can = actions.Count > 0;
             if (selectLow && low && can) selected.Add(key);
             if (collapsed) return;
@@ -649,6 +651,10 @@ public sealed partial class LowStockTab
             else SetRowPrice(actions, price);
             return actions;
         });
+        var selectedKeys = entries.Select(e => (e.ItemId, e.IsHq)).ToHashSet();
+        var overflow = configuration.OverflowRows(characterId).Where(r => fillOnly || selectedKeys.Contains((r.ItemId, r.IsHq)));
+        batch.Actions.AddRange(service.PlanOverflow(overflow, earlier, seller));
+        batch.Skipped.RemoveAll(e => batch.Actions.Any(a => a.ItemId == e.ItemId && a.IsHQ == e.IsHq));
         if (batch.Skipped.Count > 0)
         {
             var names = batch.Skipped.Select(e => ItemName(e.ItemId) + (e.IsHq ? " (HQ)" : ""));

@@ -23,6 +23,7 @@ public sealed partial class LowStockTab
     private ILookup<(string, int, uint, bool), ListingRecord>? boardRecords;
 
     private Dictionary<string, BoardSlot[]> boardCells = [];
+    private List<LowStockEntry> listedPickerItems = [];
     private readonly Dictionary<(uint, bool), string> pickerStock = [];
 
     private void RefreshBoard(DateTime now)
@@ -35,6 +36,11 @@ public sealed partial class LowStockTab
         boardRecords = Plugin.Instance.Tracker.Tracker.ActiveListings.OrderBy(r => r.MissingSinceUtc != null)
             .ToLookup(r => (r.RetainerKey, r.Slot, r.ItemId, r.IsHq));
         boardSettings = configuration.LowStock.DistinctBy(e => (e.ItemId, e.IsHq)).ToDictionary(e => (e.ItemId, e.IsHq));
+        var keys = boardRoster.Select(r => r.Key).ToHashSet();
+        listedPickerItems = boardRecords.SelectMany(g => g).Where(l => l.MissingSinceUtc == null && keys.Contains(l.RetainerKey))
+            .Select(l => (l.ItemId, l.IsHq)).Concat(boardRoster.SelectMany(r => r.Listings).Select(l => (l.ItemId, IsHq: l.IsHQ)))
+            .Distinct().Where(key => !boardSettings.ContainsKey(key))
+            .Select(key => new LowStockEntry { ItemId = key.ItemId, IsHq = key.IsHq }).ToList();
         pickerStock.Clear();
         boardAssignments = boardRoster.ToDictionary(s => s.Key, s => configuration.SlotPlans.Layout(s));
         boardCells = boardAssignments.ToDictionary(pair => pair.Key, pair => pair.Value.DisplaySlots());
@@ -54,6 +60,7 @@ public sealed partial class LowStockTab
         ImGui.TextWrapped($"Missing {known.Sum(s => s.Missing)} · Unplanned {known.Sum(s => s.Extra)} · Blocking {known.Sum(s => s.Blocking)}"
             + (known.Count < boardRoster.Length ? " (read retainers only)" : ""));
         DrawFillButton(null);
+        DrawOverflow(now, em);
         DrawBoardLegend();
         var cardWidth = 39 * em;
         var columns = Math.Clamp((int)(ImGui.GetContentRegionAvail().X / cardWidth), 1, 3);
@@ -114,9 +121,9 @@ public sealed partial class LowStockTab
     {
         var rows = (seller == null ? boardRoster.AsEnumerable() : [seller])
             .SelectMany(r => configuration.SlotPlans.Rows(r.Key)).ToList();
-        ImGui.BeginDisabled(rows.Count == 0 || executor.IsRunning || !AddonHelper.IsOpen("RetainerList"));
+        ImGui.BeginDisabled((rows.Count == 0 && configuration.OverflowRows(boardCharacter).Count == 0) || executor.IsRunning || !AddonHelper.IsOpen("RetainerList"));
         if (ImGui.SmallButton(seller == null ? "Fill to plan (all)" : "Fill to plan"))
-            SubmitRestock(configuration.LowStock.Where(e => rows.Any(r => r.Matches(e.ItemId, e.IsHq))
+            SubmitRestock(configuration.BoardEntries(boardCharacter).Where(e => rows.Any(r => r.Matches(e.ItemId, e.IsHq))
                 && !configuration.IsHeld(e.ItemId, e.IsHq)), boardCharacter, true, seller?.Key);
         ImGui.EndDisabled();
     }
@@ -178,7 +185,7 @@ public sealed partial class LowStockTab
             return;
         }
         if (!configuration.SlotPlans.TryEditSlot(seller, index, choice, out planError)) return;
-        if (choice != null)
+        if (choice != null && minimum.HasValue && minimum.Value != configuration.MinimumFor(choice.ItemId, choice.IsHq))
         {
             var entry = configuration.LowStock.Find(e => e.ItemId == choice.ItemId && e.IsHq == choice.IsHq);
             if (entry == null)
@@ -186,7 +193,7 @@ public sealed partial class LowStockTab
                 entry = new() { ItemId = choice.ItemId, IsHq = choice.IsHq };
                 configuration.LowStock.Add(entry);
             }
-            if (minimum.HasValue) entry.MinPerListing = minimum.Value;
+            entry.MinPerListing = minimum.Value;
         }
         configuration.Save();
         nextBoardRefresh = DateTime.MinValue;
@@ -201,18 +208,48 @@ public sealed partial class LowStockTab
             ImGui.Button($"Plan this slot for {ItemName(actual.ItemId)}{(actual.IsHQ ? " HQ" : "")} ×{actual.Quantity}"))
             SaveSlot(seller, cell.Index, new(actual.ItemId, actual.IsHQ, 1, actual.Quantity));
 
-        ImGui.InputTextWithHint("##find", "Search Stock items", ref planSearch, 80);
+        DrawBoardPicker(now, em, entry =>
+        {
+            editedMinimum = null;
+            draft = configuration.SlotPlans.Rows(seller.Key).FirstOrDefault(r => r.Matches(entry.ItemId, entry.IsHq))
+                ?? new(entry.ItemId, entry.IsHq, 1, service.PerListing(entry));
+            SaveSlot(seller, cell.Index, draft, close: false);
+        });
+        if (draft.ItemId != 0)
+        {
+            ImGui.TextUnformatted(ItemName(draft.ItemId) + (draft.IsHq ? " HQ" : ""));
+            var qty = draft.PerListing;
+            if (ImGui.InputInt("Units per listing", ref qty)) draft = draft with { PerListing = qty };
+            var minimum = editedMinimum ?? configuration.MinimumFor(draft.ItemId, draft.IsHq);
+            if (ImGui.InputInt("Min per listing", ref minimum, 0)) editedMinimum = Math.Max(0, minimum);
+            ImGui.TextDisabled("Listing size applies to this retainer. The minimum applies to this item and quality on all retainers.");
+            if (!boardSettings.ContainsKey((draft.ItemId, draft.IsHq)) && minimum > 0)
+                ImGui.TextDisabled("Saving an item-wide minimum adds this item to Stock tracking.");
+            if (ImGui.Button("Save quantity")) SaveSlot(seller, cell.Index, draft, minimum: editedMinimum);
+        }
+        if (cell.Plan != null && ImGui.SmallButton("Remove from this slot")) SaveSlot(seller, cell.Index, null);
+        if (planError != null) ImGui.TextColored(new Vector4(1, .4f, .37f, 1), planError);
+        if (cell.Listing is { } listing) DrawSlotSettings(listing.ItemId, listing.IsHQ);
+        if (!cell.Filled && cell.Plan is { } plan) DrawSlotSettings(plan.ItemId, plan.IsHq);
+        ImGui.EndPopup();
+    }
+
+    private void DrawBoardPicker(DateTime now, float em, Action<LowStockEntry> onSelected)
+    {
+        ImGui.InputTextWithHint("##find", "Search tracked or listed items", ref planSearch, 80);
         if (ImGui.BeginListBox("##items", new Vector2(25 * em, 9 * em)))
         {
             var groups = boardSettings.Values.ToLookup(e => e.CategoryId);
-            foreach (var id in CategoryIds())
+            var sections = CategoryIds().Select(id => (Label: CategoryLabel(id), Entries: groups[id]))
+                .Append(("Listed now", listedPickerItems));
+            foreach (var (label, entries) in sections)
             {
                 var header = false;
-                foreach (var entry in groups[id])
+                foreach (var entry in entries)
                 {
                     var name = ItemName(entry.ItemId) + (entry.IsHq ? " HQ" : "");
                     if (!name.Contains(planSearch, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (!header) ImGui.TextDisabled(CategoryLabel(id));
+                    if (!header) ImGui.TextDisabled(label);
                     header = true;
                     var key = (entry.ItemId, entry.IsHq);
                     if (!pickerStock.TryGetValue(key, out var stock))
@@ -225,29 +262,80 @@ public sealed partial class LowStockTab
                     if (ImGui.Selectable($"{name} · Available {stock}##{entry.ItemId}-{entry.IsHq}",
                         draft.Matches(entry.ItemId, entry.IsHq), ImGuiSelectableFlags.DontClosePopups))
                     {
-                        editedMinimum = null;
-                        draft = configuration.SlotPlans.Rows(seller.Key).FirstOrDefault(r => r.Matches(entry.ItemId, entry.IsHq))
-                            ?? new(entry.ItemId, entry.IsHq, 1, service.PerListing(entry));
-                        SaveSlot(seller, cell.Index, draft, close: false);
+                        onSelected(entry);
                     }
                 }
             }
             ImGui.EndListBox();
         }
+    }
+
+    private string? lastCrystalDiagnostic;
+    private int overflowIndex;
+
+    private void DrawOverflow(DateTime now, float em)
+    {
+        var open = ImGui.CollapsingHeader("Overflow");
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Listed into any free retainer slot");
+        if (!open) return;
+        var rows = configuration.OverflowRows(boardCharacter).ToList();
+        void Edit(int index)
+        {
+            overflowIndex = index;
+            draft = index < rows.Count ? rows[index] : new(0, false, 1, 1);
+            planError = null;
+            planSearch = "";
+            ImGui.OpenPopup("Edit Overflow");
+        }
+        void Save()
+        {
+            configuration.Overflow[boardCharacter] = rows;
+            configuration.Save();
+        }
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (ImGui.SmallButton($"{ItemName(row.ItemId)}{(row.IsHq ? " HQ" : "")} × {row.PerListing:N0}##overflow-{i}")) Edit(i);
+            if (i == 0) continue;
+            ImGui.SameLine();
+            if (ImGui.SmallButton($"Move up##overflow-up-{i}"))
+            {
+                (rows[i-1], rows[i]) = (rows[i], rows[i-1]);
+                Save();
+            }
+        }
+        if (ImGui.SmallButton("Add Overflow item")) Edit(rows.Count);
+        if (!ImGui.BeginPopup("Edit Overflow")) return;
+        DrawBoardPicker(now, em, e => draft = new(e.ItemId, e.IsHq, 1, service.PerListing(e)));
         if (draft.ItemId != 0)
         {
             ImGui.TextUnformatted(ItemName(draft.ItemId) + (draft.IsHq ? " HQ" : ""));
             var qty = draft.PerListing;
             if (ImGui.InputInt("Units per listing", ref qty)) draft = draft with { PerListing = qty };
-            var minimum = editedMinimum ?? configuration.MinimumFor(draft.ItemId, draft.IsHq);
-            if (ImGui.InputInt("Min per listing", ref minimum, 0)) editedMinimum = Math.Max(0, minimum);
-            ImGui.TextDisabled("Listing size applies to this retainer. The minimum applies to this item and quality on all retainers.");
-            if (ImGui.Button("Save quantity")) SaveSlot(seller, cell.Index, draft, minimum: editedMinimum);
+            if (ImGui.Button("Save quantity"))
+            {
+                if (rows.Where((_, i) => i != overflowIndex).Any(r => r.Matches(draft.ItemId, draft.IsHq)))
+                    planError = "This item and quality already appear in Overflow.";
+                else if (!Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>().TryGetRow(draft.ItemId, out var item)
+                    || qty < Math.Max(1, configuration.MinimumFor(draft.ItemId, draft.IsHq))
+                    || qty > RetainerWatcher.ResolveMaxListingStack(item))
+                    planError = "Quantity must fit the item's minimum and listing limit.";
+                else
+                {
+                    if (overflowIndex >= rows.Count) rows.Add(draft);
+                    else rows[overflowIndex] = draft;
+                    Save();
+                    ImGui.CloseCurrentPopup();
+                }
+            }
         }
-        if (cell.Plan != null && ImGui.SmallButton("Remove from this slot")) SaveSlot(seller, cell.Index, null);
-        if (planError != null) ImGui.TextColored(new Vector4(1, .4f, .37f, 1), planError);
-        if (cell.Listing is { } listing) DrawSlotSettings(listing.ItemId, listing.IsHQ);
-        if (!cell.Filled && cell.Plan is { } plan) DrawSlotSettings(plan.ItemId, plan.IsHq);
+        if (overflowIndex < rows.Count && ImGui.SmallButton("Remove from Overflow"))
+        {
+            rows.RemoveAt(overflowIndex);
+            Save();
+            ImGui.CloseCurrentPopup();
+        }
+        if (planError != null) ImGui.TextColored(BlockingColor, planError);
         ImGui.EndPopup();
     }
 
@@ -398,10 +486,22 @@ public sealed partial class LowStockTab
         {
             var stock = entry ?? new LowStockEntry { ItemId = id, IsHq = hq };
             var (inventory, listings) = service.StockReadings(stock, boardRoster, now);
+            if (InventoryEntry.IsCrystal(id))
+            {
+                var character = configuration.Characters.GetValueOrDefault(CharacterSnapshot.MakeKey(boardCharacter));
+                var stored = character?.Bag.Where(i => i.ItemId == id && i.IsHQ == hq).Sum(i => i.Quantity);
+                var message = $"[Restocker] board crystal item={id} hq={hq} characterSnapshot={stored} "
+                    + $"characterRead={inventory[0].Reading.Units} state={inventory[0].Reading.State} "
+                    + $"retainerRead={StockTotal(inventory.Skip(1).ToList())}";
+                if (message != lastCrystalDiagnostic) Plugin.Log.Debug(message);
+                lastCrystalDiagnostic = message;
+            }
             if (!string.IsNullOrWhiteSpace(entry?.Note)) ImGui.TextWrapped(entry.Note);
             if (record != null) ImGui.TextUnformatted($"Listed since {record.FirstSeenUtc.ToLocalTime():g}");
             ImGui.TextUnformatted($"Listed {StockTotal(listings)}");
             ImGui.TextUnformatted(FormatSupply(stock, inventory).Detail);
+            if (InventoryEntry.IsCrystal(id))
+                foreach (var source in inventory) ImGui.TextUnformatted(DescribeStock(source));
             ImGui.TextUnformatted($"Floor {service.EffectiveFloor(id, hq):N0} gil");
         }
         ImGui.EndTooltip();

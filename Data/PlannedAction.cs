@@ -54,6 +54,8 @@ public sealed class PlannedAction
         return local;
     }
     internal bool BelowMinimum(int minimum) => Kind == PlannedActionKind.NewListing && Quantity < minimum;
+    internal InventoryEntry? SourceStack { get; init; }
+    internal bool OverflowListing { get; set; }
     internal bool IsPartialCrystal => StockRestock && InventoryEntry.IsCrystal(ItemId) && Quantity < PlannedLotSize;
     internal bool CrystalCapacityLimited { get; init; }
     internal bool CrystalFallback { get; set; }

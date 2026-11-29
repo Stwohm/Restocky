@@ -65,7 +65,7 @@ public sealed class RetainerVisitJob
         }
 
         var lastTopUpVisit = visits.LastOrDefault();
-        foreach (var group in plan.Where(a => a.TopUp == null).GroupBy(a => a.RetainerKey))
+        foreach (var group in plan.Where(a => a.TopUp == null && !a.OverflowListing).GroupBy(a => a.RetainerKey))
         {
             var ordered = group.OrderBy(a => a.Kind).ThenBy(a => a.ListingIndex);
             if (lastTopUpVisit != null && lastTopUpVisit[0].RetainerKey == group.Key)
@@ -73,6 +73,9 @@ public sealed class RetainerVisitJob
             else
                 visits.Add(ordered.ToList());
         }
+        // Preserve Overflow row priority across retainer visits.
+        visits.AddRange(plan.Where(a => a.OverflowListing).GroupBy(a => (a.ItemId, a.IsHQ, a.RetainerKey))
+            .Select(group => group.ToList()));
         return visits;
     }
 

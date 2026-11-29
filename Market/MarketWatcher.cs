@@ -37,14 +37,11 @@ public sealed unsafe class MarketWatcher : IDisposable
     // Fork: fresh offers from an identified search, with whether the executor requested it.
     internal event Action<uint, MarketScan, bool>? OffersUpdated;
 
-    /// <summary>同じ検索結果が複数回飛んでくる server エラー時の保護。</summary>
-    private (uint Item, int Request)? lastPage;
-
     /// <summary>Every (item, request) seen on the network thread. A search arrives in pages of 10,
     /// cheapest first, and API 15 drops the page index: only the first packet of a request is page 1.
     /// 0.3.17.2: the first pages were ignored (expected item not set yet), a later page was taken as
     /// the market and Levinchrome Aethersand showed lowest=1,957 while the real lowest was 1,090.</summary>
-    private readonly HashSet<(uint Item, int Request)> seenRequests = new();
+    private readonly FirstPageTracker pages = new();
 
     /// <summary>Executor が自動 fetch している間にセットされる「期待アイテム」。
     /// これと違う itemId の OfferingsReceived は server からの遅延着信扱いで cache 更新しない。
@@ -54,15 +51,23 @@ public sealed unsafe class MarketWatcher : IDisposable
 
     public void SetExpectedItem(uint itemId, bool isHq)
     {
-        expectedItemId = itemId;
-        expectedIsHq = isHq;
-        Interlocked.Increment(ref requestGeneration);
+        lock (pages)
+        {
+            pages.Expect(itemId);
+            expectedItemId = itemId;
+            expectedIsHq = isHq;
+            Interlocked.Increment(ref requestGeneration);
+        }
     }
 
     public void ClearExpectedItem()
     {
-        expectedItemId = null;
-        Interlocked.Increment(ref requestGeneration);
+        lock (pages)
+        {
+            pages.EndSearch();
+            expectedItemId = null;
+            Interlocked.Increment(ref requestGeneration);
+        }
     }
 
     private readonly Dictionary<uint, LateOfferings> emptyThisVisit = new();
@@ -73,7 +78,11 @@ public sealed unsafe class MarketWatcher : IDisposable
     internal void EndVisit()
     {
         emptyThisVisit.Clear();
-        Interlocked.Increment(ref visitGeneration);
+        lock (pages)
+        {
+            pages.EndVisit();
+            Interlocked.Increment(ref visitGeneration);
+        }
     }
 
     internal bool RecordEmptySearch(uint itemId, DateTime evidenceStart, DateTime comparisonStart)
@@ -149,14 +158,14 @@ public sealed unsafe class MarketWatcher : IDisposable
         if (disposed || offerings.ItemListings.Count == 0) return;
         // API 15 discards the two page-index bytes. Track arrival even for ignored packets.
         var item = offerings.ItemListings[0].ItemId;
-        var visit = Volatile.Read(ref visitGeneration);
-        var generation = Volatile.Read(ref requestGeneration);
-        Stream.Observe(item, DateTime.UtcNow);
+        int visit, generation;
         bool firstPage;
-        lock (seenRequests)
+        lock (pages)
         {
-            if (seenRequests.Count > 512) seenRequests.Clear();
-            firstPage = seenRequests.Add((item, offerings.RequestId));
+            Stream.Observe(item, DateTime.UtcNow);
+            visit = visitGeneration;
+            generation = Volatile.Read(ref requestGeneration);
+            firstPage = pages.Observe(item, offerings.RequestId);
         }
         _ = Plugin.Framework.RunOnFrameworkThread(() =>
         {
@@ -181,7 +190,7 @@ public sealed unsafe class MarketWatcher : IDisposable
 
             emptyThisVisit.TryGetValue(itemId, out var repair);
             var late = repair?.Accepts(offerings.RequestId) == true;
-            if (itemId == 0 || (!late && lastPage == (itemId, offerings.RequestId))) return;
+            if (itemId == 0) return;
             if (!late && !firstPage)
             {
                 log.Information($"[Restocker] OfferingsReceived item={itemId} reqId={offerings.RequestId} ignored: not the first page of the search");
@@ -197,7 +206,6 @@ public sealed unsafe class MarketWatcher : IDisposable
                 return;
             }
             if (!late) emptyThisVisit.Remove(itemId);
-            lastPage = (itemId, offerings.RequestId);
 
             // デバッグ用に受信 listing をすべてログに出す。OWN マークは自リテイナーで
             // スキップされた listing。各行: HQ/NQ, price, retainerId。

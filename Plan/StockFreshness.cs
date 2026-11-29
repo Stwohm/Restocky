@@ -7,7 +7,11 @@ namespace Restocker.Plan;
 
 internal enum StockReadState { Fresh, NeverRead, PreviousSession, Stale, Incomplete }
 
-internal readonly record struct StockReading(int? Units, StockReadState State, TimeSpan Age);
+internal readonly record struct StockReading(int? Units, StockReadState State, TimeSpan Age)
+{
+    internal StockReading WithLiveBalance(int? units) => units.HasValue
+        ? new(units, StockReadState.Fresh, TimeSpan.Zero) : this;
+}
 
 internal readonly record struct StockFreshness(DateTime NowUtc, DateTime LoginUtc, int MaxAgeHours)
 {

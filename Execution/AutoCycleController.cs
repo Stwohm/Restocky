@@ -235,7 +235,7 @@ public sealed class AutoCycleController : IDisposable
         {
             // Only this retainer was visited. Other retainers may still need a scheduled restock.
             if (!configuration.AutoRestockDuringCycle
-                || !configuration.LowStock.Exists(e => e.AllowsAutoRestock))
+                || !configuration.HasAutoRestock(Plugin.PlayerState.ContentId))
                 RestartCountdown();
             ConsecutiveFailures = 0;
             LastSummary = string.Format(Strings.AutoRetainerCycleDone, executor.RepricesApplied, executor.RepricesSkipped);

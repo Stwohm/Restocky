@@ -13,5 +13,5 @@
     "list"
   ],
   "RepoUrl": "https://github.com/Stwohm/Restocky",
-  "Changelog": "0.3.17.4 — Board-planned slots no longer wait for a full lot: with Min per listing 0 an empty planned slot is filled with whatever you have (e.g. 12 of 99); with Min per listing set, only lots at or above it are listed. Skipped auto-restocks are now also written to the Dalamud log with their reason."
+  "Changelog": "0.3.18.0 — Fixed market searches losing their first page on later bell visits. The Retainer board reads loaded crystal balances, offers currently listed items for direct slot assignment, and supports ordered Overflow listings in free slots after reservations."
 }

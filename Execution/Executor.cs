@@ -355,7 +355,7 @@ public sealed unsafe partial class Executor : IDisposable
         else PriceMatches.BeginApply();
         collectAutoRestock = mode == ExecutionMode.FullCycle
             && configuration.AutoRestockDuringCycle
-            && configuration.LowStock.Any(e => e.AllowsAutoRestock);
+            && configuration.HasAutoRestock(Plugin.PlayerState.ContentId);
         autoRestockPass = false;
         confirmedWithdrawals.Clear();
         completedPartialCrystals.Clear();
@@ -413,7 +413,9 @@ public sealed unsafe partial class Executor : IDisposable
             var rm = RetainerManager.Instance();
             var active = rm != null ? rm->GetActiveRetainer() : null;
             var activeName = active != null ? active->NameString : null;
-            if (jobs.Any(j => j.Withdrawal != null) && activeName != null)
+            var orderedRestock = jobs.Any(j => j.Actions.Any(a => a.OverflowListing));
+            if (activeName != null && (jobs.Any(j => j.Withdrawal != null)
+                || orderedRestock && jobs[0].RetainerName != activeName))
             {
                 jobs.Insert(0, new() { RetainerName = activeName, Actions = [] });
                 partialFirstVisit = true;
@@ -422,7 +424,7 @@ public sealed unsafe partial class Executor : IDisposable
                 return;
             }
             if (jobs[0].RetainerName == activeName
-                || (!HasTopUps && RetainerVisitJob.StartAtActive(jobs, activeName)))
+                || (!HasTopUps && !orderedRestock && RetainerVisitJob.StartAtActive(jobs, activeName)))
             {
                 partialFirstVisit = true;
                 EnterJob();
@@ -1669,6 +1671,10 @@ public sealed unsafe partial class Executor : IDisposable
         if (action.FullPlannedLot && !configuration.SlotPlans.Rows(action.RetainerKey)
                 .Any(row => row.Matches(action.ItemId, action.IsHQ) && row.PerListing == action.PlannedLotSize && action.Quantity <= row.PerListing))
             return false;
+        if (action.OverflowListing && (configuration.IsHeld(action.ItemId, action.IsHQ)
+            || configuration.LowStock.Find(e => e.ItemId == action.ItemId && e.IsHq == action.IsHQ) is { Enabled: false }
+            || !configuration.OverflowRows(Plugin.PlayerState.ContentId).Any(r => r.Matches(action.ItemId, action.IsHQ)
+                && r.PerListing == action.PlannedLotSize))) return false;
         var dstSlot = -1;
         if (configuration.SlotPlans.ContainsKey(action.RetainerKey))
         {
@@ -1682,7 +1688,7 @@ public sealed unsafe partial class Executor : IDisposable
                     live.Add(new() { ListingIndex = i, ItemId = slot->ItemId,
                         IsHQ = (slot->Flags & InventoryItem.ItemFlags.HighQuality) != 0 });
             }
-            dstSlot = new SlotLayout(configuration.SlotPlans.Rows(action.RetainerKey), live).Destination(action.ItemId, action.IsHQ);
+            dstSlot = new SlotLayout(configuration.SlotPlans.Rows(action.RetainerKey), live).Destination(action.ItemId, action.IsHQ, action.OverflowListing);
             if (dstSlot < 0) return false;
         }
         else
@@ -2563,7 +2569,8 @@ public sealed unsafe partial class Executor : IDisposable
 
         var character = Plugin.Instance.RetainerWatcher.CaptureCharacterSnapshot(loadedOnly: active != null);
         var plans = AutoRestockPlanner.Plan(configuration.LowStock, retainers, character,
-            Plugin.Instance.Tracker.Tracker, configuration.IsHeld, AutoRestockFloor, configuration.KeepFor, configuration.SlotPlans);
+            Plugin.Instance.Tracker.Tracker, configuration.IsHeld, AutoRestockFloor, configuration.KeepFor, configuration.SlotPlans,
+            configuration.OverflowRows(Plugin.PlayerState.ContentId));
         if (active != null) plans = AutoRestockPlanner.ForVisit(plans, active, retainers.First());
         foreach (var plan in plans.Where(p => p.Actions.Count == 0 || p.LotNote != null))
         {
@@ -2581,10 +2588,9 @@ public sealed unsafe partial class Executor : IDisposable
         TotalActions += listings.Count;
         autoRestockPass = true;
 
-        foreach (var group in listings.GroupBy(a => a.RetainerKey))
+        foreach (var actions in RetainerVisitJob.GroupApplyActions(listings))
         {
-            var actions = group.ToList();
-            foreach (var job in RetainerVisitJob.ListingVisits(actions, autoRestockSnapshots[group.Key].RetainerName, CrystalSourceName))
+            foreach (var job in RetainerVisitJob.ListingVisits(actions, autoRestockSnapshots[actions[0].RetainerKey].RetainerName, CrystalSourceName))
             {
                 jobs.Add(job);
                 runEta!.SetWork(job, RunEtaWork.ForJob(job, runEta.Timings, [], configuration.IsHeld),
@@ -2613,8 +2619,8 @@ public sealed unsafe partial class Executor : IDisposable
     private int availableBelowMinimum;
     private readonly HashSet<(uint, bool)> completedPartialCrystals = [];
     private bool CanAutoRestock(PlannedAction action) => configuration.AutoRestockDuringCycle
-        && configuration.LowStock.Find(e => e.ItemId == action.ItemId && e.IsHq == action.IsHQ)
-            ?.AllowsAutoRestock == true
+        && (configuration.LowStock.Find(e => e.ItemId == action.ItemId && e.IsHq == action.IsHQ)?.AllowsAutoRestock
+            ?? configuration.BoardEntries(Plugin.PlayerState.ContentId).Any(e => e.ItemId == action.ItemId && e.IsHq == action.IsHQ))
         && !configuration.IsHeld(action.ItemId, action.IsHQ)
         && (action.ResolveRestockPrice || ValidWritePrice(action));
 

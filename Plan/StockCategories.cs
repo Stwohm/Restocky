@@ -11,6 +11,15 @@ public class StockTrackingConfiguration
     public StockCategories StockCategories { get; set; } = new();
     public Dictionary<string, int> InventoryReserves { get; set; } = new();
     public SlotPlans SlotPlans { get; set; } = new();
+    public Dictionary<ulong, List<SlotPlanRow>> Overflow { get; set; } = new();
+    internal IReadOnlyList<SlotPlanRow> OverflowRows(ulong cid) => Overflow.TryGetValue(cid, out var rows) ? rows : [];
+
+    internal IEnumerable<LowStockEntry> BoardEntries(ulong cid)
+        => SlotPlans.ForCharacter(cid).Concat(OverflowRows(cid)).DistinctBy(r => (r.ItemId, r.IsHq))
+            .Select(r => LowStock.Find(e => r.Matches(e.ItemId, e.IsHq)) ?? new() { ItemId = r.ItemId, IsHq = r.IsHq });
+
+    internal bool HasAutoRestock(ulong cid) => LowStock.Concat(BoardEntries(cid)).Any(e => e.AllowsAutoRestock);
+
     public bool ShowRetainerBoard { get; set; }
 
     internal int MinimumFor(uint itemId, bool hq)
@@ -21,6 +30,7 @@ public class StockTrackingConfiguration
         var watched = LowStock.Find(e => e.ItemId == itemId && e.IsHq == hq)?.PerListing ?? 0;
         var limit = watched > 0 ? Math.Min(perListing, watched) : perListing;
         return SlotPlans.Where(pair => pair.Key != editingSeller).SelectMany(pair => pair.Value)
+            .Concat(Overflow.Values.SelectMany(rows => rows))
             .Where(row => row.Matches(itemId, hq)).Select(row => row.PerListing).Append(limit).Min();
     }
 

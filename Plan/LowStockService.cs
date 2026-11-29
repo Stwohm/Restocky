@@ -171,7 +171,7 @@ public sealed class LowStockService : IDisposable
         foreach (var retainer in retainers)
         {
             inventory.Add(new(string.Format(Strings.StockRetainerInventory, retainer.RetainerName),
-                ReadInventory(retainer.Inventory, crystals ? RetainerWatcher.RetainerCrystals : RetainerWatcher.RetainerPages, retainer.InventoryRefreshedUtc)));
+                ReadInventory(retainer.Inventory, crystals ? RetainerWatcher.RetainerCrystals : RetainerWatcher.RetainerPages, retainer.InventoryRefreshedUtc, retainer.RetainerId)));
             var records = active[retainer.Key];
             listings.Add(new(string.Format(Strings.StockRetainerListed, retainer.RetainerName),
                 freshness.Count(records.Sum(l => l.Quantity), retainer.LastRefreshedUtc),
@@ -180,8 +180,12 @@ public sealed class LowStockService : IDisposable
         return (inventory, listings);
 
         StockReading ReadInventory(IEnumerable<InventoryEntry> entries, InventoryType[] types,
-            IReadOnlyDictionary<uint, DateTime>? timestamps)
-            => freshness.Inventory(entries, types.Select(t => (uint)t), timestamps, entry.ItemId, entry.IsHq);
+            IReadOnlyDictionary<uint, DateTime>? timestamps, ulong? retainerId = null)
+        {
+            var reading = freshness.Inventory(entries, types.Select(t => (uint)t), timestamps, entry.ItemId, entry.IsHq);
+            return crystals && !entry.IsHq
+                ? reading.WithLiveBalance(RetainerWatcher.LoadedCrystalBalance(entry.ItemId, retainerId)) : reading;
+        }
     }
 
     internal string NextCyclePreview(LowStockEntry entry, IReadOnlyList<RetainerSnapshot> retainers, DateTime now)
@@ -193,9 +197,10 @@ public sealed class LowStockService : IDisposable
             return Strings.StockCycleListingsUnavailable;
 
         var character = configuration.Characters.GetValueOrDefault(CharacterSnapshot.MakeKey(Cid()));
-        var plan = AutoRestockPlanner.Plan(configuration.LowStock, retainers, character, tracker, configuration.IsHeld,
-                (id, hq) => configuration.EffectiveFloorFor(id, hq, costLedger).Price, configuration.KeepFor, configuration.SlotPlans)
-            .Find(p => p.ItemId == entry.ItemId && p.IsHq == entry.IsHq);
+        var matching = AutoRestockPlanner.Plan(configuration.LowStock, retainers, character, tracker, configuration.IsHeld,
+                (id, hq) => configuration.EffectiveFloorFor(id, hq, costLedger).Price, configuration.KeepFor, configuration.SlotPlans, configuration.OverflowRows(Cid()))
+            .Where(p => p.ItemId == entry.ItemId && p.IsHq == entry.IsHq).ToList();
+        var plan = matching.FirstOrDefault(p => p.Actions.Count > 0) ?? matching.FirstOrDefault();
         if (plan == null) return $"{Strings.StockCycleEnoughListed}\n{Strings.StockCycleSnapshot}";
         if (plan.Actions.Count == 0)
         {
@@ -205,7 +210,7 @@ public sealed class LowStockService : IDisposable
         }
 
         var lines = new List<string>();
-        foreach (var actions in plan.Actions.GroupBy(a => a.RetainerKey))
+        foreach (var actions in matching.SelectMany(p => p.Actions).GroupBy(a => a.RetainerKey))
         {
             var name = retainers.First(r => r.Key == actions.Key).RetainerName;
             foreach (var source in actions.SelectMany(a => a.CrystalTransfers).GroupBy(a => a.SourceKey))
@@ -232,6 +237,22 @@ public sealed class LowStockService : IDisposable
         if (plan.LotNote != null) lines.Add(plan.LotNote);
         lines.Add(Strings.StockCycleSnapshot);
         return string.Join("\n", lines);
+    }
+
+    internal List<PlannedAction> PlanOverflow(IEnumerable<SlotPlanRow> rows, IReadOnlyList<PlannedAction> earlier, string? seller = null)
+    {
+        if (!rows.Any()) return [];
+        var cid = Cid();
+        RestockPrice Price(uint id, bool hq)
+        {
+            if (ListedUnits(id, hq) == 0) return new(0, AutoRestockPriceKind.Pending);
+            return PriceForRestock(configuration.LowStock.Find(e => e.ItemId == id && e.IsHq == hq)
+                ?? new() { ItemId = id, IsHq = hq });
+        }
+        return OverflowPlanner.Plan(rows, configuration.LowStock, CurrentRetainers(),
+            configuration.Characters.GetValueOrDefault(CharacterSnapshot.MakeKey(cid)), configuration.SlotPlans,
+            earlier, configuration.IsHeld, configuration.KeepFor, Price, automatic: false, seller)
+            .SelectMany(plan => plan.Actions).ToList();
     }
 
     internal int PlannedTarget(LowStockEntry e) => configuration.SlotPlans.Target(Cid(), e.ItemId, e.IsHq);

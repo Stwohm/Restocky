@@ -11,6 +11,7 @@ namespace Restocker.Plan;
 /// <param name="Available">Units of the item in that source.</param>
 public sealed record RestockSource(string SourceKey, string? FixedTargetKey, int Available)
 {
+    internal InventoryEntry? Stack { get; init; }
     internal int MaxPerListing { get; init; } = int.MaxValue;
     internal int Reserved { get; init; }
     internal int CrystalWithdrawalRoom { get; init; } = InventoryEntry.CrystalCapacity;
@@ -158,6 +159,7 @@ public static class RestockPlanner
                     Kind = PlannedActionKind.NewListing,
                     RetainerKey = target,
                     SourceKey = src.SourceKey,
+                    SourceStack = src.Stack,
                     ItemId = itemId,
                     IsHQ = isHq,
                     Quantity = qty,

@@ -165,9 +165,9 @@ internal sealed class SlotLayout
     }
     internal bool Assigned(uint id, bool hq) => Slots.Any(s => s.Plan?.Matches(id, hq) == true);
     internal int OverflowFor(uint id, bool hq) => Assigned(id, hq) ? 0 : Free;
-    internal int Destination(uint id, bool hq)
+    internal int Destination(uint id, bool hq, bool overflow = false)
     {
-        var assigned = Assigned(id, hq);
+        var assigned = !overflow && Assigned(id, hq);
         return Slots.Where(s => s.Listing == null && (assigned ? s.Plan?.Matches(id, hq) == true : s.Plan == null))
             .Select(s => s.Index).FirstOrDefault(-1);
     }

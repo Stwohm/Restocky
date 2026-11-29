@@ -17,7 +17,7 @@ internal static class AutoRestockPlanner
     internal static List<AutoRestockPlan> Plan(
         IEnumerable<LowStockEntry> entries, IReadOnlyCollection<RetainerSnapshot> retainers, CharacterSnapshot? character,
         ListingTracker tracker, Func<uint, bool, bool> isHeld, Func<uint, bool, long> floorFor,
-        Func<uint, bool, int>? keepFor = null, SlotPlans? slotPlans = null)
+        Func<uint, bool, int>? keepFor = null, SlotPlans? slotPlans = null, IReadOnlyList<SlotPlanRow>? overflow = null)
     {
         var plans = new List<AutoRestockPlan>();
         var earlier = new List<PlannedAction>();
@@ -26,7 +26,9 @@ internal static class AutoRestockPlanner
         if (owner == null) return plans;
         var free = retainers.ToDictionary(r => r.Key, r => Math.Max(0, Planner.MaxListingSlots - r.Listings.Count));
         var listings = retainers.SelectMany(r => r.Listings).ToLookup(l => (l.ItemId, l.IsHQ));
-        foreach (var entry in entries.DistinctBy(e => (e.ItemId, e.IsHq)))
+        var tracked = entries.ToList();
+        var planned = slotPlans?.ForCharacter(owner.CharacterContentId).Select(r => new LowStockEntry { ItemId = r.ItemId, IsHq = r.IsHq }) ?? [];
+        foreach (var entry in tracked.Concat(planned).DistinctBy(e => (e.ItemId, e.IsHq)))
         {
             var itemId = entry.ItemId;
             var hq = entry.IsHq;
@@ -81,6 +83,17 @@ internal static class AutoRestockPlanner
             earlier.AddRange(actions);
             foreach (var action in actions) free[action.RetainerKey]--;
             plans.Add(new AutoRestockPlan(itemId, hq, kind, actions, LotNote: note, Minimum: entry.MinPerListing));
+        }
+        if (overflow is { Count: > 0 })
+        {
+            RestockPrice Price(uint id, bool hq)
+            {
+                var floor = floorFor(id, hq);
+                return listings[(id, hq)].Any() ? RestockPricing.FromListings(listings[(id, hq)], floor)
+                    : floor > uint.MaxValue ? new(0, AutoRestockPriceKind.OutOfRange) : new(0, AutoRestockPriceKind.Pending);
+            }
+            plans.AddRange(OverflowPlanner.Plan(overflow, tracked, retainers, character, slotPlans ?? new(),
+                earlier, isHeld, keepFor, Price, automatic: true));
         }
         return plans;
     }
@@ -144,6 +157,7 @@ internal static class AutoRestockPlanner
                 if (stack.IsListable && stack.ItemId == itemId && stack.IsHQ == hq && stack.Quantity > 0)
                     sources.Add(new RestockSource(sourceKey, fixedTarget, stack.Quantity)
                     {
+                        Stack = stack,
                         MaxPerListing = Math.Max(1, stack.MaxStackPerListing),
                         CrystalWithdrawalRoom = InventoryEntry.CrystalCapacity - protectedCrystals,
                     });
