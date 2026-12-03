@@ -10,6 +10,7 @@ internal sealed record SalesSignal(long? H, bool Valid, long? H30, long? Own, IR
     internal int Groups { get; init; }
     internal int KnownBuyers { get; init; }
     internal int MatchedOwn { get; init; }
+    internal long? BaitReference => Valid ? H : H30;
 
     internal static readonly SalesSignal Empty = new(null, false, null, null, []);
 

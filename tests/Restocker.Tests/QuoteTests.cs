@@ -38,9 +38,72 @@ public sealed class QuoteTests
     [Fact]
     public void Majestic_polish_lists_at_recent_sales_on_an_inflated_board()
     {
-        var d = Both(1, Board((1, 149_999), (1, 150_000)), Sales(1, 59_981, 59_961, 59_940), 59_961, 149_999);
+        var d = Both(1, Board((1, 150_000), (2, 150_000), (1, 1_300_000)),
+            Sales(1, 59_943, 59_943, 59_943), 59_943, 150_000);
         Assert.Equal(RepriceReason.RecentSales, d.Reason);
-        Assert.Equal(149_999, d.LotPrice);
+        Assert.Equal(150_000, d.LotPrice);
+        Assert.Equal("board_conflicts_with_sales", d.Rule);
+        Assert.True(d.Supported);
+    }
+
+    [Fact]
+    public void Majestic_polish_keeps_the_sole_competitor_near_valid_H()
+    {
+        var board = Board((1, 59_942), (1, 150_000), (2, 150_000), (1, 1_300_000));
+        var d = Both(1, board, Sales(1, 59_943, 59_943, 59_943), 59_941, 59_943);
+        Assert.Equal(RepriceReason.Undercut, d.Reason);
+        Assert.Equal("supported_board", d.Rule);
+        Assert.True(d.Supported);
+        Assert.Equal(59_942, d.LotPrice);
+        Assert.Equal(59_942, d.BaitBoundary);
+        Assert.Empty(BaitFinder.Dropped(board, d.BaitBoundary));
+    }
+
+    [Fact]
+    public void Claro_keeps_both_cheap_offers_classified_as_bait()
+    {
+        var board = Board((33, 124), (99, 125), (54, 510), (99, 510), (99, 520));
+        var d = Both(99, board, Sales(99, 520, 520, 520), 509, 519);
+        Assert.Equal(RepriceReason.Outlier, d.Reason);
+        Assert.Equal(510, d.BaitBoundary);
+        Assert.Equal(board[..2], BaitFinder.Dropped(board, d.BaitBoundary));
+    }
+
+    [Theory]
+    [InlineData(true, 899, 1500)]
+    [InlineData(true, 900, 900)]
+    [InlineData(false, 900, 1500)]
+    public void Bait_uses_H30_at_the_inclusive_threshold_when_H_is_invalid(bool hasH30, long lowest, long boundary)
+    {
+        var sales = SalesSignal.Empty with { H = lowest, H30 = hasH30 ? 1000 : null, Own = lowest };
+        var d = RepriceRules.Quote(1, 0, Board((1, lowest), (1, 1500)), 0, new(), sales);
+        Assert.Equal(boundary, d.BaitBoundary);
+    }
+
+    [Fact]
+    public void Ice_crystal_follows_the_lot_price_below_H()
+    {
+        var d = Both(1000, Board((100, 56), (500, 57), (1000, 58), (1000, 59)),
+            Sales(1000, 78, 78, 78), 57, 55);
+        Assert.Equal(58, d.LotPrice);
+        Assert.Equal(RepriceReason.Undercut, d.Reason);
+        Assert.Equal("unsupported_board", d.Rule);
+        Assert.False(d.Supported);
+    }
+
+    [Theory]
+    [InlineData("Flax", 99, 424, 425, 473, 3)]
+    [InlineData("Fire Cluster", 2000, 33, 34, 29, 1)]
+    [InlineData("Windspath Water", 99, 547, 548, 451, 1)]
+    public void Unsupported_non_wall_board_keeps_the_existing_undercut(string item, int q, long current,
+        long price, long h, int lots)
+    {
+        var board = Enumerable.Repeat(new MarketOffer(price, item, q), lots).ToArray();
+        var d = Both(q, board, Sales(q, h, h, h), current, current);
+        Assert.Equal(price, d.LotPrice);
+        Assert.Equal(RepriceReason.NoChange, d.Reason);
+        Assert.Equal("unsupported_board", d.Rule);
+        Assert.False(d.Supported);
     }
 
     [Fact]
@@ -85,12 +148,23 @@ public sealed class QuoteTests
     public void Dense_aluminum_third_price_break_is_beyond_the_two_listing_bait_filter()
     {
         // 499/498 and 587/499 are below 1.5. The 987 gap comes after three listings.
-        // 5 @ 499 cannot compete with Q=99. The remaining 99 @ 498 conflicts with external demand.
         var board = Board((99,498),(5,499),(6,587),(99,987),(99,1091));
-        var d = Both(99, board, Sales(99, 590, 598, 614), 598, 1090);
+        var d = Both(99, board, Sales(99, 590, 598, 614), 497, 498);
         Assert.Equal(498, d.BaitBoundary);
         Assert.Equal(498, d.LotPrice);
+        Assert.Equal("unsupported_board", d.Rule);
+    }
+
+    [Fact]
+    public void Dense_aluminum_wall_uses_H_when_the_cheaper_lots_are_too_small()
+    {
+        var board = Board((5, 498), (5, 499), (6, 587), (99, 987), (99, 1091));
+        var d = Both(99, board, Sales(99, 592, 592, 592), 592, 1090);
+        Assert.Equal(498, d.BaitBoundary);
+        Assert.Equal(987, d.LotPrice);
+        Assert.Equal("board_conflicts_with_sales", d.Rule);
         Assert.Equal(RepriceReason.RecentSales, d.Reason);
+        Assert.True(d.Supported);
     }
 
     [Theory]
@@ -111,6 +185,16 @@ public sealed class QuoteTests
     [InlineData(501,501,32,33,0)]
     public void Half_lots_require_two_qualifying_offers_at_the_same_price(int a, int b, long x, long y, long p)
         => Assert.Equal(p, RepriceRules.Quote(1000, 0, Board((a,x),(b,y)), 0, new(), SalesSignal.Empty).LotPrice);
+
+    [Theory]
+    [InlineData(4, 52)]
+    [InlineData(1, 53)]
+    public void Crystal_lot_uses_separate_1000_stacks_and_skips_a_single_4000_stack(int lots, long price)
+    {
+        var board = Board((4000, 50)).Concat(Enumerable.Repeat(new MarketOffer(price, "rival", 1000), lots)).ToArray();
+        var d = Both(1000, board, SalesSignal.Empty, price - 1, 50);
+        Assert.Equal(price, d.LotPrice);
+    }
 
     [Theory]
     [InlineData(25,true,610,"sales_30d")]
@@ -221,11 +305,27 @@ public sealed class QuoteTests
     }
 
     [Theory]
-    [InlineData(0,600)]
-    [InlineData(30,600)]
-    public void Unsupported_board_over_the_sales_band_returns_H_even_with_raise_disabled(double maxRaise, long expected)
-        => Assert.Equal("board_conflicts_with_sales", Both(99, Board((99,667)), Sales(99,600,600,600), expected, 290,
+    [InlineData(0, 780, 779, "unsupported_board")]
+    [InlineData(0, 781, 600, "board_conflicts_with_sales")]
+    [InlineData(30, 780, 779, "unsupported_board")]
+    [InlineData(30, 781, 600, "board_conflicts_with_sales")]
+    [InlineData(20, 720, 719, "unsupported_board")]
+    [InlineData(20, 721, 600, "board_conflicts_with_sales")]
+    public void Wall_threshold_is_strict_and_defaults_to_thirty_percent(double maxRaise, long price, long expected, string rule)
+        => Assert.Equal(rule, Both(99, Board((99, price)), Sales(99, 600, 600, 600), expected, 700,
             settings: new() { MaxRaisePercent = maxRaise }).Rule);
+
+    [Theory]
+    [InlineData(40, 58, 78, RepriceReason.MaxRaise)]
+    [InlineData(50, 34, 29, RepriceReason.MaxDrop)]
+    public void Unsupported_non_wall_moves_still_obey_the_price_guards(long current, long price, long h, RepriceReason guard)
+    {
+        var d = RepriceRules.Quote(1000, current, Board((1000, price)), 0, new(), Sales(1000, h, h, h));
+        Assert.Equal(price - 1, d.NewPrice);
+        Assert.Equal("unsupported_board", d.Rule);
+        Assert.Equal(guard, d.Reason);
+        Assert.False(d.Apply);
+    }
 
     [Fact]
     public void Demand_band_is_centered_on_the_board_price()

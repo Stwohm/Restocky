@@ -133,6 +133,8 @@ public static class RepriceRules
         if (quantity <= 0 || floor > uint.MaxValue) return new(current, false, RepriceReason.Error, 0);
         var board = offers.Where(o => o.Price is > 0 and <= uint.MaxValue && o.Quantity > 0).OrderBy(o => o.Price).ToArray();
         var boundary = LowestPriceResolver.Pick(board.Select(o => o.Price).ToArray(), settings.OutlierMaxGroupSize, settings.OutlierGapRatio);
+        if (board.Length > 0 && sales.BaitReference is { } reference && board[0].Price * 10m >= reference * 9m)
+            boundary = board[0].Price;
         var p = LotPrice(board.Where(o => o.Price >= boundary), quantity);
         var bait = includeBait ? LotPrice(board.Where(o => o.Price < boundary), quantity) : 0;
         var matchedBait = bait > 0;
@@ -140,10 +142,12 @@ public static class RepriceRules
         var undercut = Math.Max(0, settings.UndercutGil);
         var demand = p > 0 && sales.Supports(p, quantity);
         var supported = !matchedBait && p > 0 && (sales.Valid && SalesSignal.Within(p, sales.H!.Value) || demand);
+        var wallPercent = settings.MaxRaisePercent > 0 ? settings.MaxRaisePercent : 30;
+        var wall = !matchedBait && p > 0 && sales.Valid && !demand && ChangePercent(sales.H!.Value, p) > wallPercent;
         var reason = !matchedBait && board.Length > 0 && boundary > board[0].Price ? RepriceReason.Outlier : RepriceReason.Undercut;
         string rule;
         long target;
-        if (p > 0 && (matchedBait || supported || !sales.Valid))
+        if (p > 0 && !wall)
         {
             target = p - undercut;
             rule = matchedBait ? "match_bait" : supported ? "supported_board" : "unsupported_board";
