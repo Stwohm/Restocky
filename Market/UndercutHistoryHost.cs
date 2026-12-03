@@ -90,7 +90,7 @@ internal sealed class UndercutHistoryHost : IDisposable
             var offers = scan.Competitors(hq, configuration.MatchQuality.For(itemId, hq));
             if (ourPrice > 0) History.RecordScan(itemId, hq, ourPrice, offers, observedUtc);
             if (scan.WorldId == player.HomeWorld.RowId && scan.Observation is { } observation)
-                AheadStock.Record(scan.WorldId, itemId, hq, observation.ScanUtc, ourPrice, offers);
+                AheadStock.Record(scan.WorldId, itemId, hq, observation.ScanUtc, ourPrice, offers, configuration.UndercutGil);
         }
     }
 

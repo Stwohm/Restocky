@@ -414,6 +414,21 @@ public sealed class QuoteTests
         Assert.Equal(59_942, d.LotPrice);
     }
 
+    [Fact]
+    public void Raw_amber_keeps_undercutting_a_repeat_seller_instead_of_flapping_back()
+    {
+        MarketOffer[] board = [new(730, "Ali", 3), new(750, "B", 99), new(750, "B", 99), new(750, "B", 99), new(750, "B", 99)];
+        var history = new AheadStockHistory();
+        history.Record(5, 1, false, Now.AddHours(-2), 749, board);
+        // We undercut Ali to 729 last scan; Ali at 730 is no longer cheaper than us but must stay tracked.
+        history.Record(5, 1, false, Now.AddHours(-1), 729, board);
+        history.Record(5, 1, false, Now, 729, board);
+        var d = Both(99, board, SalesSignal.Empty with { Velocity = 11 }, 729, 729,
+            previousSellers: history.PreviousSellers(5, 1, false, Now, Now));
+        Assert.Equal(730, d.LotPrice);
+        Assert.Equal("repeat_seller", d.Trigger);
+    }
+
     [Theory]
     [InlineData(1, 730, "repeat_seller", "Ali")]
     [InlineData(3, 730, "repeat_seller", "Ali")]

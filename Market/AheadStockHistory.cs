@@ -30,33 +30,36 @@ internal sealed class AheadStockHistory
         }
     }
 
-    internal void Record(uint world, uint item, bool hq, DateTime scanUtc, long ourPrice, IReadOnlyList<MarketOffer> offers)
+    internal void Record(uint world, uint item, bool hq, DateTime scanUtc, long ourPrice, IReadOnlyList<MarketOffer> offers,
+        int undercutGil = 1)
     {
         lock (gate)
         {
             scans.TryGetValue((world, item, hq), out var pair);
             if (pair.Latest != null && pair.Latest.Utc > scanUtc) return;
             if (pair.Latest?.Utc == scanUtc) ourPrice = pair.Latest.OurPrice;
-            Store(new Scan(world, item, hq, scanUtc, ourPrice, CheaperSellers(ourPrice, offers)));
+            Store(new Scan(world, item, hq, scanUtc, ourPrice, CheaperSellers(ourPrice, offers, undercutGil)));
             dirty = true;
         }
     }
 
     internal void RecordRestockTarget(uint world, uint item, bool hq, DateTime scanUtc, long target,
-        IReadOnlyList<MarketOffer> offers)
+        IReadOnlyList<MarketOffer> offers, int undercutGil = 1)
     {
         lock (gate)
         {
             if (target <= 0 || !scans.TryGetValue((world, item, hq), out var pair) || pair.Latest.Utc != scanUtc) return;
-            var sellers = CheaperSellers(target, offers);
+            var sellers = CheaperSellers(target, offers, undercutGil);
             if (pair.Latest.OurPrice == target && pair.Latest.Sellers.SetEquals(sellers)) return;
             Store(pair.Latest with { OurPrice = target, Sellers = sellers });
             dirty = true;
         }
     }
 
-    private static HashSet<string> CheaperSellers(long ourPrice, IReadOnlyList<MarketOffer> offers) =>
-        offers.Where(o => o.Price > 0 && o.Price < ourPrice && !string.IsNullOrWhiteSpace(o.SellerKey))
+    // Include the seller we just undercut: otherwise they drop out of the set next scan and the price flaps
+    // between "ignore the small listing" and "undercut the repeat seller" every other cycle.
+    private static HashSet<string> CheaperSellers(long ourPrice, IReadOnlyList<MarketOffer> offers, int undercutGil) =>
+        offers.Where(o => o.Price > 0 && o.Price <= ourPrice + Math.Max(1, undercutGil) && !string.IsNullOrWhiteSpace(o.SellerKey))
             .Select(o => o.SellerKey).ToHashSet(StringComparer.Ordinal);
 
     private void Store(Scan scan)

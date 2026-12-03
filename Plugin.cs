@@ -440,7 +440,7 @@ public sealed class Plugin : IDalamudPlugin
             Configuration.ToRepriceSettings(), SalesFor(item, hq, quantity, now), Configuration.IsHeld(item, hq), current,
             observation => PreviousCheaperSellers(item, hq, observation, now));
         if (intent == "restock" && price.UnitPrice > 0 && price.Decision is { Observation: { } scan, Offers: { } offers })
-            Undercuts.AheadStock.RecordRestockTarget(world, item, hq, scan.ScanUtc, price.UnitPrice, offers);
+            Undercuts.AheadStock.RecordRestockTarget(world, item, hq, scan.ScanUtc, price.UnitPrice, offers, Configuration.UndercutGil);
         RecordQuote(intent, item, hq, quantity, current, floor, price.Decision);
         return price;
     }
