@@ -65,10 +65,7 @@ public sealed class MarketScan
 
 public sealed record CachedMarketPrice(uint WorldId, uint ItemId, DateTime UpdatedUtc, long Nq, long Hq, long Combined)
 {
-    // Only the first three offers can affect the default two-offer bait filter.
-    public long[]? NqLowOffers { get; init; }
-    public long[]? HqLowOffers { get; init; }
-    public long[]? CombinedLowOffers { get; init; }
+    public MarketOffer[]? Offers { get; init; }
 }
 
 public sealed class MarketCache
@@ -90,17 +87,23 @@ public sealed class MarketCache
                 scan.Lowest(false, true), scan.Lowest(true, true), scan.Lowest(false, false));
             prices[(scan.WorldId, itemId)] = price with
             {
-                NqLowOffers = LowOffers(scan.Competitors(false, true), price.Nq),
-                HqLowOffers = LowOffers(scan.Competitors(true, true), price.Hq),
-                CombinedLowOffers = LowOffers(scan.Competitors(false, false), price.Combined),
+                Offers = scan.Competitors(false, false).ToArray(),
             };
             if (prices.Count > SavedPriceLimit)
                 prices.Remove(prices.MinBy(p => p.Value.UpdatedUtc).Key);
         }
     }
 
-    private static long[]? LowOffers(IReadOnlyList<MarketOffer> offers, long picked)
-        => offers.Count > 0 && offers[0].Price < picked ? offers.Take(3).Select(o => o.Price).ToArray() : null;
+    internal (MarketScan Scan, DateTime UpdatedUtc)? CachedScan(uint worldId, uint itemId)
+    {
+        if (GetScan(itemId) is { } live && live.Scan.WorldId == worldId) return live;
+        lock (prices)
+        {
+            if (!prices.TryGetValue((worldId, itemId), out var row) || row.Offers == null) return null;
+            return (new MarketScan(row.Offers.Where(o => !o.IsHQ), row.Offers.Where(o => o.IsHQ))
+                { WorldId = worldId }, row.UpdatedUtc);
+        }
+    }
 
     private (long Lowest, DateTime UpdatedUtc)? SavedLowest(uint worldId, uint itemId, bool isHq, bool matchQuality, long ourPrice)
     {
@@ -108,9 +111,6 @@ public sealed class MarketCache
         {
             if (!prices.TryGetValue((worldId, itemId), out var price)) return null;
             var lowest = matchQuality ? (isHq ? price.Hq : price.Nq) : price.Combined;
-            var offers = matchQuality ? (isHq ? price.HqLowOffers : price.NqLowOffers) : price.CombinedLowOffers;
-            if (ourPrice > 0 && offers is { Length: > 0 and <= 3 })
-                lowest = LowestPriceResolver.Pick(offers, ourPrice: ourPrice);
             return (lowest, price.UpdatedUtc);
         }
     }

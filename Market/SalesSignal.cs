@@ -1,0 +1,69 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Restocker.Plan;
+
+namespace Restocker.Market;
+
+internal sealed record SalesSignal(long? H, bool Valid, long? H30, long? Own, IReadOnlyList<MarketSale> Recent)
+{
+    internal static readonly SalesSignal Empty = new(null, false, null, null, []);
+
+    internal bool Supports(long p, int quantity)
+    {
+        var near = Recent.Where(s => !string.IsNullOrWhiteSpace(s.BuyerName) && Within(s.UnitPrice, p)).ToArray();
+        return near.Select(s => s.BuyerName).Distinct().Take(2).Count() == 2 && near.Sum(s => (long)s.Quantity) >= quantity;
+    }
+
+    internal static bool Within(long price, long basis) => Math.Abs(price - basis) * 10m <= basis;
+
+    internal static SalesSignal Calculate(uint item, bool hq, int quantity, IEnumerable<MarketSale> market,
+        IEnumerable<ListingRecord> own, DateTime now)
+    {
+        var since = now.AddDays(-30);
+        var ours = own.Where(r => r.ItemId == item && r.IsHq == hq && r.RecordedSaleUtc >= since.AddMinutes(-5)
+            && r.RecordedSaleUtc <= now).OrderByDescending(r => r.RecordedSaleUtc).ToArray();
+        var last = ours.FirstOrDefault(r => r.RecordedSaleUtc >= since);
+        var ownPrice = last == null ? 0 : RestockPricing.SaleUnitPrice(last);
+        var eligible = market.Where(s => s.ItemId == item && s.IsHq == hq && s.UnitPrice is > 0 and <= uint.MaxValue
+            && 2L * s.Quantity >= quantity && s.Quantity < 2L * quantity && s.SoldUtc >= since && s.SoldUtc <= now);
+        var external = DailyMarketSales.External(eligible, ours).ToArray();
+        var week = external.Where(s => s.SoldUtc >= now.AddDays(-7)).ToArray();
+        var recent = week.Where(s => s.SoldUtc >= now.AddHours(-48)).ToArray();
+        var (h, groups) = Median(week, quantity, now);
+        var valid = groups >= 3 && recent.Length > 0
+            && week.Select(s => s.BuyerName).Where(b => !string.IsNullOrWhiteSpace(b)).Distinct().Take(2).Count() == 2;
+        var (h30, groups30) = Median(external, quantity, now);
+        return new(h, valid, groups30 >= 2 ? h30 : null, ownPrice is > 0 and <= uint.MaxValue ? ownPrice : null, recent);
+    }
+
+    private static (long? Price, int Groups) Median(IEnumerable<MarketSale> sales, int quantity, DateTime now)
+    {
+        var weighted = new List<(long Price, double Weight)>();
+        var groups = 0;
+        foreach (var buyer in sales.GroupBy(s => s.BuyerName))
+        {
+            var rows = buyer.OrderBy(s => s.SoldUtc).ToArray();
+            for (var start = 0; start < rows.Length;)
+            {
+                var end = start + 1;
+                long units = rows[start].Quantity;
+                while (end < rows.Length && (rows[end].SoldUtc - rows[start].SoldUtc).TotalSeconds <= 90)
+                    units += rows[end++].Quantity;
+                var scale = Math.Min(1, 2.0 * quantity / units);
+                for (var i = start; i < end; i++)
+                {
+                    var sale = rows[i];
+                    weighted.Add((sale.UnitPrice, sale.Quantity * scale * Math.Pow(2, -(now - sale.SoldUtc).TotalHours / 48)));
+                }
+                groups++;
+                start = end;
+            }
+        }
+        var half = weighted.Sum(s => s.Weight) / 2;
+        double cumulative = 0;
+        foreach (var sale in weighted.OrderBy(s => s.Price))
+            if ((cumulative += sale.Weight) >= half) return (sale.Price, groups);
+        return (null, 0);
+    }
+}

@@ -29,6 +29,24 @@ public sealed unsafe class MarketWatcher : IDisposable
     internal IReadOnlyList<MarketSale> SalesFor(uint worldId, uint itemId)
         => saleHistory.TryGetValue((worldId, itemId), out var scan) ? scan.Sales : [];
 
+    internal List<CachedMarketSales> SavedSales(DateTime now) => saleHistory
+        .Select(p => new CachedMarketSales(p.Key.WorldId, p.Key.ItemId, p.Value.ScannedUtc,
+            p.Value.Sales.Where(s => s.SoldUtc >= now.AddDays(-30)).ToArray()))
+        .Where(p => p.Sales.Length > 0).ToList();
+
+    internal void RestoreSales(IEnumerable<CachedMarketSales> saved, DateTime now)
+    {
+        foreach (var row in saved.Where(r => r?.WorldId > 0 && r.ItemId > 0 && r.Sales != null))
+            MergeSales(row.WorldId, row.ItemId, row.Sales, row.ScannedUtc, now);
+    }
+
+    private void MergeSales(uint world, uint item, MarketSale[] sales, DateTime scanned, DateTime now)
+    {
+        MarketSaleScan Merge(MarketSaleScan? old) => MarketSaleScan.Merge(old?.Sales ?? [], sales, now)
+            with { ScannedUtc = old != null && old.ScannedUtc > scanned ? old.ScannedUtc : scanned };
+        saleHistory.AddOrUpdate((world, item), _ => Merge(null), (_, old) => Merge(old));
+    }
+
     /// <summary>
     /// Fork: fired for answers that belong to our own fetch (expected item set), i.e. the home
     /// world board seen from our retainer. Browsing another world's board never fires it.
@@ -152,7 +170,7 @@ public sealed unsafe class MarketWatcher : IDisposable
             // Dalamud's SalePrice is already per unit, including for stacks.
             .Select(s => new MarketSale(itemId, s.IsHq, (int)s.Quantity, s.SalePrice, s.PurchaseTime, s.BuyerName))
             .ToArray();
-        saleHistory[(homeWorld, itemId)] = new MarketSaleScan(received, sales);
+        MergeSales(homeWorld, itemId, sales, received, received);
         log.Debug($"[Restocker] market history item={itemId} rows={history.HistoryListings.Count}");
     }
 

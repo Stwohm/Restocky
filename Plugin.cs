@@ -86,6 +86,7 @@ public sealed class Plugin : IDalamudPlugin
             message => Log.Warning($"[Restocky] Activity log: {message}"));
         MarketWatcher = new MarketWatcher(MarketBoard, ObjectTable, Log);
         MarketWatcher.Cache.RestorePrices(Configuration.RestockMarketPrices ?? []);
+        MarketWatcher.RestoreSales(Configuration.MarketSaleHistory ?? [], DateTime.UtcNow);
         Undercuts = new UndercutHistoryHost(MarketWatcher, Configuration, Framework, PlayerState, ObjectTable, Log,
             PluginInterface.GetPluginConfigDirectory());
         Costs = new CostLedgerHost(MarketBoard, Framework, Log, PluginInterface.GetPluginConfigDirectory());
@@ -173,6 +174,7 @@ public sealed class Plugin : IDalamudPlugin
         MarketWatcher.Dispose();
         try
         {
+            Configuration.MarketSaleHistory = MarketWatcher.SavedSales(DateTime.UtcNow);
             Configuration.RestockMarketPrices = MarketWatcher.Cache.SavedPrices();
             Configuration.Save();
         }

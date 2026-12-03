@@ -96,6 +96,7 @@ public sealed class Configuration : StockTrackingConfiguration, IPluginConfigura
     public bool AutoRestockDuringCycle { get; set; }
     public int AutoRestockMaxScanAgeHours { get; set; } = 6;
     public int StockMaxAgeHours { get; set; } = 6;
+    public List<CachedMarketSales> MarketSaleHistory { get; set; } = new();
     public List<CachedMarketPrice> RestockMarketPrices { get; set; } = new();
 
     /// <summary>Chat channel (XivChatType value) for Restocky messages. Default 71 = RetainerSale,

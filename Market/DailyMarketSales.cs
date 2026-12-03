@@ -4,9 +4,23 @@ using System.Linq;
 
 namespace Restocker.Market;
 
-internal readonly record struct MarketSale(uint ItemId, bool IsHq, int Quantity, long UnitPrice, DateTime SoldUtc, string? BuyerName = null);
+public readonly record struct MarketSale(uint ItemId, bool IsHq, int Quantity, long UnitPrice, DateTime SoldUtc, string? BuyerName = null);
 
-internal sealed record MarketSaleScan(DateTime ScannedUtc, IReadOnlyList<MarketSale> Sales);
+internal sealed record MarketSaleScan(DateTime ScannedUtc, IReadOnlyList<MarketSale> Sales)
+{
+    internal static MarketSaleScan Merge(IEnumerable<MarketSale> previous, IEnumerable<MarketSale> packet, DateTime now)
+    {
+        // Identical rows in one packet are real purchases. Across packets keep the largest multiplicity.
+        var counts = previous.GroupBy(s => s).ToDictionary(g => g.Key, g => g.Count());
+        foreach (var group in packet.GroupBy(s => s))
+            counts[group.Key] = Math.Max(counts.GetValueOrDefault(group.Key), group.Count());
+        var since = now.AddDays(-30);
+        return new(now, counts.Where(p => p.Key.SoldUtc >= since && p.Key.SoldUtc <= now)
+            .SelectMany(p => Enumerable.Repeat(p.Key, p.Value)).OrderByDescending(s => s.SoldUtc).ToArray());
+    }
+}
+
+public sealed record CachedMarketSales(uint WorldId, uint ItemId, DateTime ScannedUtc, MarketSale[] Sales);
 
 internal sealed record DailyMarketSales(int Total, int Matched, int RecordedOurs, IReadOnlyList<MarketSale> Lost)
 {
@@ -27,8 +41,15 @@ internal sealed record DailyMarketSales(int Total, int Matched, int RecordedOurs
         var recorded = ownSales.Count(s => InPeriod(s.RecordedSaleUtc!.Value, day, zone, days));
         if (total == 0) return new DailyMarketSales(0, 0, recorded, []);
 
-        var candidates = ownSales.ToLookup(s => (s.ItemId, s.IsHq, s.Quantity));
-        var lost = new List<MarketSale>();
+        var lost = External(sales, ownSales).Where(s => InPeriod(s.SoldUtc, day, zone, days))
+            .OrderByDescending(s => s.SoldUtc).ToArray();
+        return new DailyMarketSales(total, total - lost.Length, recorded, lost);
+    }
+
+    internal static IEnumerable<MarketSale> External(IEnumerable<MarketSale> sales, IEnumerable<ListingRecord> ownSales)
+    {
+        var candidates = ownSales.Where(s => s.RecordedSaleUtc.HasValue).ToLookup(s => (s.ItemId, s.IsHq, s.Quantity));
+
 
         foreach (var item in sales.GroupBy(s => (s.ItemId, s.IsHq, s.Quantity)))
         {
@@ -44,13 +65,9 @@ internal sealed record DailyMarketSales(int Total, int Matched, int RecordedOurs
             var closestFirst = Enumerable.Range(0, rows.Length).OrderBy(i => eligible[i].Length == 0
                 ? TimeSpan.MaxValue : (eligible[i][0].RecordedSaleUtc!.Value - rows[i].SoldUtc).Duration());
             foreach (var i in closestFirst)
-                if (!TryMatch(i, eligible, matched, new HashSet<ListingRecord>())
-                    && InPeriod(rows[i].SoldUtc, day, zone, days))
-                    lost.Add(rows[i]);
+                if (!TryMatch(i, eligible, matched, new HashSet<ListingRecord>())) yield return rows[i];
         }
 
-        return new DailyMarketSales(total, total - lost.Count, recorded,
-            lost.OrderByDescending(s => s.SoldUtc).ToArray());
     }
 
     private static bool TryMatch(int row, ListingRecord[][] eligible,
