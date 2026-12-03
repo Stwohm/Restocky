@@ -35,7 +35,7 @@ public static unsafe class ContextMenuHelper
         switch (v.Type)
         {
             case AtkValueType.String:
-            case AtkValueType.String8:
+            case AtkValueType.ConstString:
             case AtkValueType.ManagedString:
             case AtkValueType.Managed:
                 if (v.String.Value == null) return null;

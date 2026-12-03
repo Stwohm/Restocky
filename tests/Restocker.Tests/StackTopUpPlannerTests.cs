@@ -60,7 +60,7 @@ public class StackTopUpPlannerTests
     [InlineData(99, 0)]
     [InlineData(103, 4)]
     [InlineData(106, 7)]
-    public void Keeps_original_price_and_reserves_only_the_units_needed_for_the_top_up(int target, int extra)
+    public void Keeps_original_slot_identity_and_defers_the_enlarged_lot_price(int target, int extra)
     {
         List<RestockSource> stock = [new("char.1.bag", null, 32)];
         var topUp = Assert.Single(StackTopUpPlanner.Plan(Sand, false, 99, 999, [("A", Listed(74, 5))], stock));
@@ -68,7 +68,8 @@ public class StackTopUpPlannerTests
         Assert.Equal(PlannedActionKind.TopUp, topUp.Kind);
         Assert.Equal("A", topUp.RetainerKey);
         Assert.Equal(5, topUp.ListingIndex);
-        Assert.Equal(1_234, topUp.UnitPrice);
+        Assert.Equal(1_234, topUp.OldPrice);
+        Assert.Equal(0, topUp.UnitPrice);
         Assert.Equal(99, topUp.Quantity);
         Assert.Equal(new StackTopUp(74, 999, 25, 0, 0), topUp.TopUp);
         Assert.Equal(7, Assert.Single(stock).Available);

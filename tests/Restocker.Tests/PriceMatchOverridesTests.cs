@@ -14,7 +14,7 @@ public class PriceMatchOverridesTests
     public void Guard_uses_distance_from_current_and_five_percent_of_reviewed_target(
         long current, long reviewed, long target, bool permitted)
     {
-        var decision = RepriceRules.Decide(current, [target + 1], 0, new(), reviewedPrice: reviewed);
+        var decision = RepriceRulesTests.SingleUnitQuote(current, [target + 1], 0, new(), reviewedPrice: reviewed);
         Assert.Equal(permitted, decision.Apply);
         Assert.Equal(permitted, decision.MatchedPrice);
     }
@@ -22,7 +22,7 @@ public class PriceMatchOverridesTests
     [Fact]
     public void Matches_filtered_price_and_preserves_floor()
     {
-        var decision = RepriceRules.Decide(900, [10, 275, 280, 290], 300, new(), reviewedPrice: 300);
+        var decision = RepriceRulesTests.SingleUnitQuote(900, [10, 275, 280, 290], 300, new(), reviewedPrice: 300);
         Assert.True(decision.MatchedPrice);
         Assert.False(decision.MatchedBait);
         Assert.Equal(275, decision.LowestCompetitor);

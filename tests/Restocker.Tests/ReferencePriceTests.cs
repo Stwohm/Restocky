@@ -15,26 +15,26 @@ public sealed class ReferencePriceTests
     {
         MarketSale[] sales =
         [
-            new(ItemId, false, 50, 58_000, Now.AddDays(-1)),
-            new(ItemId, false, 10, 60_000, Now.AddDays(-2)),
+            new(ItemId, false, 10, 58_000, Now.AddDays(-1)),
+            new(ItemId, false, 10, 60_000, Now.AddHours(-2)),
             new(ItemId, false, 2, 62_000, Now.AddDays(-14)),
-            new(ItemId, true, 2, 78_000, Now.AddDays(-1)),
-            new(ItemId, true, 20, 80_000, Now.AddDays(-2)),
+            new(ItemId, true, 10, 78_000, Now.AddDays(-1)),
+            new(ItemId, true, 19, 80_000, Now.AddHours(-2)),
             new(ItemId, true, 1, 82_000, Now.AddDays(-3)),
             new(ItemId + 1, hq, 1, 9_000, Now.AddDays(-1)),
             new(ItemId, hq, 1, 6_000, Now.AddDays(-14).AddSeconds(-1)),
         ];
 
-        Assert.Equal(expected, ReferencePrice.For(ItemId, hq, sales, OwnSale(hq, 1), Now));
+        Assert.Equal(expected, SalesSignal.Calculate(ItemId, hq, 10, sales, [OwnSale(hq, 1)], Now).H);
     }
 
     [Fact]
-    public void Takes_the_ten_newest_transactions_before_calculating_the_median()
+    public void Weights_all_eligible_transactions_by_age()
     {
         var older = Enumerable.Range(0, 4).Select(i => new MarketSale(ItemId, false, 1, 90_000, Now.AddDays(-2).AddHours(i)));
         var newer = Enumerable.Range(0, 10).Select(i => new MarketSale(ItemId, false, 1, 60_000 + i, Now.AddHours(-i)));
 
-        Assert.Equal(60_004, ReferencePrice.For(ItemId, false, older.Concat(newer), null, Now));
+        Assert.Equal(60_005, SalesSignal.Calculate(ItemId, false, 1, older.Concat(newer), [], Now).H);
     }
 
     [Theory]
@@ -51,7 +51,7 @@ public sealed class ReferencePriceTests
             new(ItemId, true, 1, 85_000, Now.AddDays(-1)),
         ];
 
-        Assert.Equal((long?)expected, ReferencePrice.For(ItemId, false, sales, OwnSale(ownHq, ageDays), Now));
+        Assert.Equal((long?)expected, SalesSignal.Calculate(ItemId, false, 1, sales, [OwnSale(ownHq, ageDays)], Now).Own);
     }
 
     private static ListingRecord OwnSale(bool hq, int daysAgo) => new()

@@ -54,7 +54,7 @@ internal static class StackTopUpPlanner
                 ItemId = itemId,
                 IsHQ = hq,
                 Quantity = listing.Quantity + topUp.AddedUnits,
-                UnitPrice = listing.UnitPrice,
+                OldPrice = listing.UnitPrice,
                 TopUp = topUp,
             });
         }

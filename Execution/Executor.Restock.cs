@@ -15,12 +15,7 @@ namespace Restocker.Execution;
 public sealed unsafe partial class Executor
 {
     private bool restockComparing;
-    private readonly Dictionary<(uint ItemId, bool IsHq), RestockPrice> restockPrices = new();
-    // Baits the live price ignored, reported once the listing is confirmed.
-    private readonly Dictionary<(uint ItemId, bool IsHq), BaitNotice> restockBaits = new();
-
-    private readonly HashSet<(uint ItemId, bool IsHq)> reportedRestockBaits = new();
-
+    private readonly Dictionary<(uint ItemId, bool IsHq, int Quantity), MarketScan?> restockScans = new();
     private int? AvailableBelowMinimum(PlannedAction action, int minimum)
     {
         if (!action.EnforceMinimum || minimum <= 0) return null;
@@ -43,21 +38,24 @@ public sealed unsafe partial class Executor
 
     private bool TryPriceRestock(PlannedAction action)
     {
-        var key = (action.ItemId, action.IsHQ);
-        if (!restockPrices.TryGetValue(key, out var price))
+        var key = (action.ItemId, action.IsHQ, action.Quantity);
+        if (!restockScans.TryGetValue(key, out var live))
         {
-            var floor = AutoRestockFloor(action.ItemId, action.IsHQ);
             var now = DateTime.UtcNow;
-            if (autoRestockPass || RestockPricing.FromCache(CachedRestockLowest(action), now,
-                configuration.AutoRestockMaxScanAgeHours, configuration.UndercutGil, floor,
-                Plugin.Instance.ReferencePriceFor(action.ItemId, action.IsHQ, now), configuration.MaxRaisePercent) is not { } cached)
+            var cache = marketCache?.CachedScan(Plugin.Instance.MarketWatcher.HomeWorldId, action.ItemId);
+            if (autoRestockPass || cache == null || cache.Value.UpdatedUtc > now
+                || now - cache.Value.UpdatedUtc >= TimeSpan.FromHours(configuration.AutoRestockMaxScanAgeHours))
             {
                 OpenRestockContext(action);
                 return false;
             }
-            restockPrices[key] = price = cached;
+            restockScans[key] = null;
         }
 
+        // Keep only the comparison. Re-evaluate the current floor, quality pool and sales for each write.
+        if (live != null) live = marketCache?.GetScan(action.ItemId)?.Scan ?? live;
+        var price = ResolveRestockPrice(action, live);
+        action.RestockPrice = price;
         action.UnitPrice = price.UnitPrice;
         if (action.UnitPrice > 0) return true;
         CompleteListing(RestockSkipReason.PriceUnavailable);
@@ -96,7 +94,7 @@ public sealed unsafe partial class Executor
         if (im == null || agent == null)
         {
             log.Warning("[Restocker] inventory context unavailable for restock price comparison");
-            restockPrices[(action.ItemId, action.IsHQ)] = ResolveRestockPrice(action, null);
+            restockScans[(action.ItemId, action.IsHQ, action.Quantity)] = null;
             Throttle();
             return;
         }
@@ -170,17 +168,7 @@ public sealed unsafe partial class Executor
             RunHistory?.Add(new RunEntry(CurrentJob.RetainerName, RunEntryKind.NoData,
                 string.Format(Strings.RunRestockComparisonFailed, AutoRestockItemName(action.ItemId, action.IsHQ), failure)));
         }
-        var price = ResolveRestockPrice(action, scan);
-        restockPrices[(action.ItemId, action.IsHQ)] = price;
-        if (scan != null && price.Kind == AutoRestockPriceKind.LiveMarket && !configuration.IsHeld(action.ItemId, action.IsHQ))
-        {
-            var matchQuality = configuration.MatchQuality.For(action.ItemId, action.IsHQ);
-            var lowest = scan.Lowest(action.IsHQ, matchQuality);
-            var dropped = BaitFinder.Dropped(scan.Competitors(action.IsHQ, matchQuality), lowest);
-            if (dropped.Count > 0)
-                restockBaits[(action.ItemId, action.IsHQ)] = new BaitNotice(action.ItemId, action.IsHQ, CurrentJob.RetainerName, dropped, lowest);
-        }
-
+        restockScans[(action.ItemId, action.IsHQ, action.Quantity)] = scan;
         // Close the pricing windows and let the usual direct listing path verify the server slot.
         Plugin.Instance?.SetMarketWatcherExpected(0, false);
         CloseRestockComparison();
@@ -198,21 +186,9 @@ public sealed unsafe partial class Executor
         if (sell != null) Callback.Fire(sell, true, -1);
     }
 
-    private (long Lowest, DateTime UpdatedUtc)? CachedRestockLowest(PlannedAction action)
-        => marketCache?.CachedLowest(Plugin.Instance.MarketWatcher.HomeWorldId, action.ItemId, action.IsHQ,
-            configuration.MatchQuality.For(action.ItemId, action.IsHQ));
-
-    private RestockPrice ResolveRestockPrice(PlannedAction action, MarketScan? live)
-    {
-        var world = Plugin.Instance.MarketWatcher.HomeWorldId;
-        var lowest = live != null && live.WorldId == world
-            ? live.Lowest(action.IsHQ, configuration.MatchQuality.For(action.ItemId, action.IsHQ)) : (long?)null;
-        var now = DateTime.UtcNow;
-        return RestockPricing.Resolve(lowest, CachedRestockLowest(action), now,
-            configuration.AutoRestockMaxScanAgeHours, configuration.UndercutGil, AutoRestockFloor(action.ItemId, action.IsHQ),
-            () => Plugin.Instance.LastSaleFor(action.ItemId, action.IsHQ),
-            Plugin.Instance.ReferencePriceFor(action.ItemId, action.IsHQ, now), configuration.MaxRaisePercent);
-    }
+    private RestockPrice ResolveRestockPrice(PlannedAction action, MarketScan? live) =>
+        Plugin.Instance.RestockQuote("restock", action.ItemId, action.IsHQ, action.Quantity,
+            AutoRestockFloor(action.ItemId, action.IsHQ), DateTime.UtcNow, live);
 
     private void CompleteListing(RestockSkipReason reason = RestockSkipReason.None)
     {
@@ -220,6 +196,12 @@ public sealed unsafe partial class Executor
         pendingListingSlot = -1;
         var action = currentJobActions.Dequeue();
         var key = (action.ItemId, action.IsHQ);
+        var decision = action.RestockPrice?.Decision;
+        if (decision is not { Quantity: > 0 })
+            decision = new(action.UnitPrice, reason == RestockSkipReason.None, RepriceReason.Manual, 0);
+        Plugin.Instance.RecordQuote("restock_result", action.ItemId, action.IsHQ, action.Quantity, 0,
+            AutoRestockFloor(action.ItemId, action.IsHQ), decision.Value, action.RetainerKey, slot < 0 ? null : slot,
+            reason == RestockSkipReason.None ? "confirmed" : reason.ToString());
         if (reason != RestockSkipReason.None)
         {
             log.Warning($"[Restocker] listing skipped for {action.RetainerKey} item={action.ItemId} hq={action.IsHQ} qty={action.Quantity}: {reason}");
@@ -231,22 +213,23 @@ public sealed unsafe partial class Executor
         else
         {
             if (action.IsPartialCrystal) completedPartialCrystals.Add(key);
-            if (restockBaits.TryGetValue(key, out var bait))
+            var price = action.RestockPrice ?? new RestockPrice(action.UnitPrice, AutoRestockPriceKind.Manual);
+            var dropped = BaitFinder.Dropped(price.Decision.Offers ?? [], price.Decision.BaitBoundary);
+            if (dropped.Count > 0 && !configuration.IsHeld(action.ItemId, action.IsHQ))
             {
-                // The new listing is priced above the bait: offer the match here, as the reprice plan does.
-                LastBaitPricesFor(action.RetainerKey)[(slot, action.ItemId, action.IsHQ)] = bait.Baits[0].Price;
-                reportedBaits.Add(BaitFinder.Key(bait));
-                if (reportedRestockBaits.Add(key)) ReportBait(bait);
+                var bait = new BaitNotice(action.ItemId, action.IsHQ, CurrentJob.RetainerName, dropped, price.Decision.LowestCompetitor, action.Quantity);
+                if (bait.MatchPrice > 0)
+                    LastBaitPricesFor(action.RetainerKey)[(slot, action.ItemId, action.IsHQ)] = bait.MatchPrice;
+                if (reportedBaits.Add(BaitFinder.Key(bait))) ReportBait(bait);
             }
-            var price = action.ResolveRestockPrice ? restockPrices[key]
-                : action.RestockPrice ?? new RestockPrice(action.UnitPrice, AutoRestockPriceKind.Listing);
-            if (price.Kind == AutoRestockPriceKind.ReferenceCap)
+            if (price.Kind == AutoRestockPriceKind.RecentSales)
                 log.Information($"[Restocker] restock item={action.ItemId} hq={action.IsHQ} @ {price.UnitPrice:N0}: {Strings.AutoRestockPriceLabel(price)}");
             RunHistory?.Add(new RunEntry(CurrentJob.RetainerName, RunEntryKind.Restocked,
                 RestockedMessage(action.ItemId, action.IsHQ, action.Quantity, price)));
             ChatEvents.Add(new(ChatCategory.Restocked,
                 $"×{action.Quantity:N0} @ {price.UnitPrice:N0} · {Strings.AutoRestockPriceLabel(price)}",
-                action.ItemId, action.IsHQ, CurrentJob.RetainerName));
+                action.ItemId, action.IsHQ, CurrentJob.RetainerName, Proposed: price.UnitPrice, Match: price.Decision.Weak,
+                Floor: price.Decision.ClampedFloor, Quantity: action.Quantity));
         }
 
         CompletedActions++;
@@ -273,7 +256,7 @@ public sealed unsafe partial class Executor
         if (reason == RestockSkipReason.BelowMinimum)
             return RestockPlanner.MinimumReason(configuration.MinimumFor(action.ItemId, action.IsHQ), availableBelowMinimum);
         var detail = reason == RestockSkipReason.PriceUnavailable
-            ? Strings.AutoRestockPriceLabel(restockPrices[(action.ItemId, action.IsHQ)].Kind)
+            ? Strings.AutoRestockPriceLabel(action.RestockPrice?.Kind ?? AutoRestockPriceKind.NoMarketOrSale)
             : Strings.RestockSkipLabel(reason);
         if (!confirmedWithdrawals.Contains(action)) return detail;
         return detail + " · " + string.Join(", ", action.CrystalTransfers.Select(t => $"{CrystalSourceName(t.SourceKey)} → {Strings.StockBag} ×{t.Quantity:N0}"));

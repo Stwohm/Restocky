@@ -7,6 +7,7 @@ namespace Restocker.Market;
 
 public sealed class PriceHistoryRow
 {
+    internal bool WeakEvidence { get; init; }
     public DateTime UtcTime { get; init; }
     public string Retainer { get; init; } = string.Empty;
     public int Slot { get; init; }

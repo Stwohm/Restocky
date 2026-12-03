@@ -23,7 +23,7 @@ public sealed class MarketCachePersistenceTests
     }
 
     [Fact]
-    public void A_saved_scan_keeps_low_offers_corroborated_by_our_current_price()
+    public void A_saved_scan_keeps_quantities_and_filters_bait_independently_of_our_price()
     {
         var cache = new MarketCache { Clock = () => Now };
         cache.Replace(42, new MarketScan([new(100, "A", 1), new(120, "B", 1), new(500, "C", 1)], []) { WorldId = 5 });
@@ -31,8 +31,9 @@ public sealed class MarketCachePersistenceTests
         saved.RestorePrices(JsonSerializer.Deserialize<List<CachedMarketPrice>>(JsonSerializer.Serialize(cache.SavedPrices()))!);
         foreach (var quality in new[] { false, true })
         {
-            Assert.Equal((100L, Now), saved.CachedLowest(5, 42, false, quality, 180));
-            Assert.Equal((500L, Now), saved.CachedLowest(5, 42, false, quality, 181));
+            var offers = saved.CachedScan(5, 42)!.Value.Scan.Competitors(false, quality);
+            Assert.Equal(new long[] { 100, 120, 500 }, offers.Select(o => o.Price));
+            Assert.Equal((500L, Now), saved.CachedLowest(5, 42, false, quality));
         }
     }
 

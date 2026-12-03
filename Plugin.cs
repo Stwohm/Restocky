@@ -45,6 +45,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private readonly Bridge.GilhoundBridge gilhoundBridge;
 
+    private readonly PricingDecisionLog decisions;
     private readonly Plan.MatchBellWait matchBell = new();
     private const string CommandName = "/restocky";
     private readonly Dictionary<(uint ItemId, bool IsHq), DalamudLinkPayload> baitMatchLinks = new();
@@ -82,6 +83,8 @@ public sealed class Plugin : IDalamudPlugin
         Configuration = PluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
         Strings.SetLanguage(Configuration.ResolveLanguage(ClientState.ClientLanguage));
 
+        decisions = new(System.IO.Path.Combine(PluginInterface.GetPluginConfigDirectory(), "pricing-decisions.jsonl"),
+            message => Log.Warning(message));
         Activity = new(System.IO.Path.Combine(PluginInterface.GetPluginConfigDirectory(), "activity-log.jsonl"),
             message => Log.Warning($"[Restocky] Activity log: {message}"));
         MarketWatcher = new MarketWatcher(MarketBoard, ObjectTable, Log);
@@ -214,22 +217,24 @@ public sealed class Plugin : IDalamudPlugin
         catch (Exception ex) { Log.Warning(ex, "[Restocker] chat print failed"); }
     }
 
-    private Payload BaitLink(uint item, bool hq)
+    private Payload? BaitLink(uint item, bool hq, int quantity)
     {
         var key = (ItemId: item, IsHq: hq);
         if (!baitMatchLinks.TryGetValue(key, out var link))
         {
             var displayName = MarketItemName(item, hq);
-            link = ChatGui.AddChatLinkHandler(BaitMatchOverrides.LinkId(key.ItemId, key.IsHq), (_, _) =>
+            link = ChatGui.AddChatLinkHandler(BaitMatchOverrides.LinkId(key.ItemId, key.IsHq), (command, message) =>
             {
                 if (Configuration.IsHeld(key.ItemId, key.IsHq)) return;
-                Executor.QueueBaitMatch(key.ItemId, key.IsHq);
+                var payload = message.Payloads.OfType<DalamudLinkPayload>().FirstOrDefault(l => l.CommandId == command);
+                if (payload == null || payload.Extra2 < 2) return;
+                Executor.QueueBaitMatch(key.ItemId, key.IsHq, payload.Extra2 / 2);
                 ChatPrint(string.Format(Strings.BaitMatchQueued, displayName));
             });
             baitMatchLinks.Add(key, link);
         }
 
-        return link;
+        return ChatLinks.MatchPriceLink(link.CommandId, link.Plugin, item, false, 0, quantity);
     }
 
     internal static string MarketItemName(uint item, bool hq)
@@ -259,18 +264,19 @@ public sealed class Plugin : IDalamudPlugin
                 else builder.AddText(line.Text);
                 if (!e.Match || Configuration.IsHeld(e.Item, e.Hq)) continue;
                 Payload? link;
-                if (e.Category == ChatCategory.Bait) link = BaitLink(e.Item, e.Hq);
+                if (e.Category == ChatCategory.Bait) link = BaitLink(e.Item, e.Hq, e.Quantity);
                 else
                 {
                     // Typed payload: Chat 2 renders a RawPayload-wrapped link as plain text.
                     var handler = e.Hq ? priceLinkHq : priceLinkNq;
-                    link = ChatLinks.MatchPriceLink(handler.CommandId, handler.Plugin, e.Item, e.Floor > 0, e.Proposed);
+                    link = ChatLinks.MatchPriceLink(handler.CommandId, handler.Plugin, e.Item, e.Floor > 0, e.Proposed, e.Quantity);
                     if (link == null)
                     {
                         Log.Warning($"[Restocker] match link could not be built for item={e.Item} hq={e.Hq} proposed={e.Proposed}");
                         continue;
                     }
                 }
+                if (link == null) continue;
                 builder.AddText(" ").Add(link);
                 builder.AddUiForeground(e.Category == ChatCategory.Bait ? $"[{Strings.MatchBait}]" : "[Match]", 45)
                     .Add(RawPayload.LinkTerminator);
@@ -282,7 +288,7 @@ public sealed class Plugin : IDalamudPlugin
     private void OnMatchPrice(uint command, SeString message)
     {
         var link = message.Payloads.OfType<DalamudLinkPayload>().FirstOrDefault(l => l.CommandId == command);
-        if (link is not { Extra1: > 0 }
+        if (link is not { Extra1: > 0, Extra2: >= 2 }
             || !long.TryParse(link.ExtraString, NumberStyles.None, CultureInfo.InvariantCulture, out var proposed)
             || proposed <= 0)
         {
@@ -297,20 +303,21 @@ public sealed class Plugin : IDalamudPlugin
             ReportMatch(item, hq, "ignored: item is on Hold");
             return;
         }
-        var floorReviewed = link.Extra2 == 1;
+        var q = link.Extra2 / 2;
+        var floorReviewed = (link.Extra2 & 1) != 0;
         var matches = Executor.PriceMatches;
-        if (matches.IsPending(item, hq, proposed, floorReviewed, Executor.IsRunning))
+        if (matches.IsPending(item, hq, proposed, floorReviewed, Executor.IsRunning, q))
         {
-            var waiting = matches.Waiting(item, hq);
+            var waiting = matches.Waiting(item, hq, q);
             ReportMatch(item, hq, waiting == null ? $"Match at {proposed:N0} gil is running."
                 : MatchWaitMessage(proposed, waiting.NeedsCycle));
             return;
         }
 
-        var replaced = matches.Queue(item, hq, proposed, floorReviewed);
+        var replaced = matches.Queue(item, hq, proposed, floorReviewed, q);
         if (replaced) ReportMatch(item, hq, $"Replaced the waiting Match with {proposed:N0} gil.");
         if (!matchBell.OpeningBell) matchBell.Reset();
-        if (matches.Next()?.Key != (item, hq) || !DispatchMatch(DateTime.UtcNow))
+        if (matches.Next()?.Key != (item, hq, q) || !DispatchMatch(DateTime.UtcNow))
             ReportMatch(item, hq, MatchWaitMessage(proposed, false));
     }
 
@@ -333,7 +340,7 @@ public sealed class Plugin : IDalamudPlugin
             matchBell.Reset();
             return false;
         }
-        var ((item, hq), review) = next;
+        var ((item, hq, q), review) = next;
         var price = review.Price;
         var busy = Executor.IsRunning || AutoCycle.CycleRunning;
         var list = AddonHelper.IsOpen("RetainerList");
@@ -372,7 +379,7 @@ public sealed class Plugin : IDalamudPlugin
         matchBell.Reset();
         var plan = Plan.MatchClickPlanner.Plan(LowStock.CurrentRetainers(), item, hq, price, review.Floor,
             Configuration.IsHeld(item, hq), Configuration.EffectiveFloorFor(item, hq, Costs.Ledger).Price,
-            Configuration.MaxRaisePercent);
+            Configuration.MaxRaisePercent, q);
         if (!plan.FoundListing)
         {
             review.NeedsCycle = true;
@@ -380,7 +387,7 @@ public sealed class Plugin : IDalamudPlugin
         }
         else if (plan.Actions.Count == 0)
         {
-            matches.Drop(item, hq);
+            matches.Drop(item, hq, q);
             ReportMatch(item, hq, $"Skipped Match at {price:N0} gil. Listings already match or the price is guarded.");
         }
         else
@@ -388,7 +395,7 @@ public sealed class Plugin : IDalamudPlugin
             Executor.StartApplyActions(plan.Actions);
             if (Executor.IsRunning)
             {
-                matches.Started(item, hq, price, review.Floor);
+                matches.Started(item, hq, price, review.Floor, q);
                 var sellers = plan.Actions.Select(a => a.RetainerKey).Distinct().Count();
                 ReportMatch(item, hq, $"Started Match at {price:N0} gil for {plan.Actions.Count} listing(s) on {sellers} retainer(s).");
             }
@@ -410,28 +417,29 @@ public sealed class Plugin : IDalamudPlugin
     /// <summary>Executor 用: 自動 fetch 中に「期待アイテム」フィルタを設定。</summary>
     public void SetMarketWatcherExpected(uint itemId, bool isHq) => MarketWatcher.SetExpectedItem(itemId, isHq);
 
-    internal ListingRecord? LastSaleFor(uint itemId, bool hq)
-        => RestockPricing.LastSale(Tracker.Tracker, itemId, hq, PlayerState.ContentId,
-            MarketWatcher.HomeWorldId, Configuration.Snapshots);
-
-    internal long? ReferencePriceFor(uint itemId, bool hq, DateTime now, string? retainerKey = null)
+    internal SalesSignal SalesFor(uint item, bool hq, int quantity, DateTime now)
     {
         var world = MarketWatcher.HomeWorldId;
-        if (retainerKey != null && Configuration.Snapshots.TryGetValue(retainerKey, out var snapshot)
-            && snapshot.WorldId != 0 && snapshot.WorldId != world) return null;
-        return ReferencePrice.For(itemId, hq, MarketWatcher.SalesFor(world, itemId), LastSaleFor(itemId, hq), now);
+        if (world == 0) return SalesSignal.Empty;
+        var ours = RestockPricing.OwnSales(Tracker.Tracker, item, hq, PlayerState.ContentId, world, Configuration.Snapshots);
+        return SalesSignal.Calculate(item, hq, quantity, MarketWatcher.SalesFor(world, item), ours, now);
     }
 
-    internal (RepriceReason? Limit, long? DropReference) CheckRepriceLimits(
-        string retainerKey, uint itemId, bool hq, long current, long proposed)
+    internal RestockPrice RestockQuote(string intent, uint item, bool hq, int quantity, long floor, DateTime now,
+        MarketScan? live = null, long current = 0)
     {
-        var maxDrop = Configuration.MaxDropPercent;
-        var maxRaise = Configuration.MaxRaisePercent;
-        var limit = RepriceRules.LimitExceeded(current, proposed, maxDrop, maxRaise);
-        return limit == RepriceReason.MaxDrop
-            ? RepriceRules.CheckLimits(current, proposed, maxDrop, maxRaise, ReferencePriceFor(itemId, hq, DateTime.UtcNow, retainerKey))
-            : (limit, null);
+        var world = MarketWatcher.HomeWorldId;
+        var cached = MarketWatcher.Cache.CachedScan(world, item);
+        var price = RestockPricing.Resolve(quantity, live?.WorldId == world ? live : null, cached, now,
+            Configuration.AutoRestockMaxScanAgeHours, hq, Configuration.MatchQuality.For(item, hq), floor,
+            Configuration.ToRepriceSettings(), SalesFor(item, hq, quantity, now), Configuration.IsHeld(item, hq), current);
+        RecordQuote(intent, item, hq, quantity, current, floor, price.Decision);
+        return price;
     }
+
+    internal void RecordQuote(string intent, uint item, bool hq, int q, long current, long floor, RepriceDecision d,
+        string? retainer = null, int? slot = null, string? outcome = null)
+        => decisions.Append(intent, MarketWatcher.HomeWorldId, item, hq, q, current, floor, d, retainer, slot, outcome);
 
     public void ClearMarketWatcherExpected() => MarketWatcher.ClearExpectedItem();
 }

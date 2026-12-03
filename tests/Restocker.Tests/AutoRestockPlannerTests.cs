@@ -28,7 +28,7 @@ public class AutoRestockPlannerTests
         var action = Assert.Single(Assert.Single(next).Actions);
         Assert.Equal(b.Key, action.RetainerKey);
         Assert.Equal(1, action.Quantity);
-        Assert.Equal(500, action.UnitPrice);
+        Assert.True(action.ResolveRestockPrice);
     }
 
     [Fact]
@@ -77,7 +77,7 @@ public class AutoRestockPlannerTests
     }
 
     [Fact]
-    public void Tops_up_by_units_at_the_lowest_live_price_after_repricings()
+    public void Prices_the_actual_new_lot_even_with_existing_listings()
     {
         var a = Retainer("A", Listed(Twine, 1, 1_234), Listed(Twine, 1, 1_600));
         var b = Retainer("B", Listed(Twine, 7, 800, hq: true));
@@ -86,12 +86,12 @@ public class AutoRestockPlannerTests
 
         var result = Assert.Single(Plan([entry], [a, b]));
 
-        Assert.Equal(AutoRestockPriceKind.Listing, result.PriceKind);
+        Assert.Equal(AutoRestockPriceKind.Pending, result.PriceKind);
         var action = Assert.Single(result.Actions);
         Assert.Equal("A", action.SourceKey);
         Assert.Equal("A", action.RetainerKey);
         Assert.Equal(1, action.Quantity);
-        Assert.Equal(1_234, action.UnitPrice);
+        Assert.True(action.ResolveRestockPrice);
         Assert.False(action.IsHQ);
     }
 
@@ -160,7 +160,7 @@ public class AutoRestockPlannerTests
     }
 
     [Fact]
-    public void Skips_an_unknown_listing_price_and_an_invalid_floor()
+    public void Existing_unknown_price_does_not_block_a_quote_but_invalid_floor_does()
     {
         var a = Retainer("A");
         a.Inventory.Add(Stock(Twine, 1));
@@ -170,8 +170,8 @@ public class AutoRestockPlannerTests
 
         a.Listings.Add(Listed(Twine, 1, 0));
         var unpriced = Assert.Single(Plan([new LowStockEntry { ItemId = Twine, Target = 2 }], [a]));
-        Assert.Empty(unpriced.Actions);
-        Assert.Equal(AutoRestockPriceKind.UnknownListingPrice, unpriced.PriceKind);
+        Assert.True(Assert.Single(unpriced.Actions).ResolveRestockPrice);
+        Assert.Equal(AutoRestockPriceKind.Pending, unpriced.PriceKind);
     }
 
     [Theory]
@@ -195,7 +195,7 @@ public class AutoRestockPlannerTests
 
         var plan = Assert.Single(Plan([entry], retainers));
         Assert.Empty(plan.Actions);
-        Assert.Equal(AutoRestockPriceKind.Listing, plan.PriceKind);
+        Assert.Equal(AutoRestockPriceKind.Pending, plan.PriceKind);
         Assert.Equal((RestockSkipReason)expected, plan.SkipReason);
     }
 

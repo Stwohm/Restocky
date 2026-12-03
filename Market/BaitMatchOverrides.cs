@@ -1,38 +1,41 @@
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Restocker.Market;
 
 internal sealed class BaitMatchOverrides
 {
-    private enum CycleMatch { FilterBait, IncludeBait, Consumed }
-
-    private readonly HashSet<(uint ItemId, bool IsHq)> queued = new();
-    private readonly Dictionary<(uint ItemId, bool IsHq), CycleMatch> cycle = new();
+    // Freeze the clicked lot sizes for this item at its first plan in the cycle.
+    private readonly Dictionary<(uint Item, bool Hq, int Q), object> queued = new();
+    private readonly Dictionary<(uint Item, bool Hq), Dictionary<int, object>> cycle = new();
 
     // Chat scrollback survives plugin reloads. Keep the ID stable and distinct from old sequential IDs.
     internal static uint LinkId(uint itemId, bool isHq) => 0x80000000u | (itemId << 1) | (isHq ? 1u : 0u);
 
-    public void Queue(uint itemId, bool isHq) => queued.Add((itemId, isHq));
+    public void Queue(uint itemId, bool isHq, int q = 1) => queued[(itemId, isHq, q)] = new object();
 
     public void BeginCycle() => cycle.Clear();
 
     // Freeze the choice at the first retainer plan so every copy uses it for this cycle.
-    public bool IncludeBaitForPlan(uint itemId, bool isHq)
+    public bool IncludeBaitForPlan(uint itemId, bool isHq, int q = 1)
     {
         var key = (itemId, isHq);
-        if (!cycle.TryGetValue(key, out var match))
+        if (!cycle.TryGetValue(key, out var reviews))
         {
-            match = queued.Contains(key) ? CycleMatch.IncludeBait : CycleMatch.FilterBait;
-            cycle.Add(key, match);
+            reviews = queued.Where(p => p.Key.Item == itemId && p.Key.Hq == isHq)
+                .ToDictionary(p => p.Key.Q, p => p.Value);
+            cycle.Add(key, reviews);
         }
-        return match != CycleMatch.FilterBait;
+        return reviews.Keys.Any(source => RepriceRules.SameLot(source, q));
     }
 
-    public void Consume(uint itemId, bool isHq)
+    public void Consume(uint itemId, bool isHq, int q = 1)
     {
-        var key = (itemId, isHq);
-        if (!cycle.TryGetValue(key, out var match) || match != CycleMatch.IncludeBait) return;
-        queued.Remove(key);
-        cycle[key] = CycleMatch.Consumed;
+        if (!cycle.TryGetValue((itemId, isHq), out var reviews)) return;
+        foreach (var (source, click) in reviews)
+        {
+            var key = (itemId, isHq, source);
+            if (RepriceRules.SameLot(source, q) && ReferenceEquals(click, queued.GetValueOrDefault(key))) queued.Remove(key);
+        }
     }
 }

@@ -8,12 +8,12 @@ namespace Restocker.Plan;
 internal static class MatchClickPlanner
 {
     internal static (bool FoundListing, List<PlannedAction> Actions) Plan(IEnumerable<RetainerSnapshot> retainers,
-        uint item, bool hq, long proposed, bool floorReviewed, bool held, long floor, double maxRaise)
+        uint item, bool hq, long proposed, bool floorReviewed, bool held, long floor, double maxRaise, int quantity)
     {
         var actions = new List<PlannedAction>();
         var slots = new HashSet<(string, int)>();
         foreach (var retainer in retainers)
-        foreach (var listing in retainer.Listings.Where(l => l.ItemId == item && l.IsHQ == hq))
+        foreach (var listing in retainer.Listings.Where(l => l.ItemId == item && l.IsHQ == hq && RepriceRules.SameLot(quantity, l.Quantity)))
         {
             if (!slots.Add((retainer.Key, listing.ListingIndex)) || held || listing.UnitPrice == proposed
                 || !AllowsPrice(listing.UnitPrice, proposed, floor, floorReviewed, maxRaise)) continue;

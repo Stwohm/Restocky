@@ -257,7 +257,7 @@ public sealed partial class LowStockTab
             var autoPrice = listed == 0;
             if (collapsed && !(selectLow && low)) return;
             var chosenPrice = autoPrice || !ready || !e.Enabled ? default : restockPrice.TryGetValue(key, out var rp) ? rp : service.PriceForRestock(e);
-            var actions = ready && e.Enabled ? service.PlanRestock(e, to, autoPrice ? 1 : chosenPrice.UnitPrice, allowTopUps: !autoPrice) : [];
+            var actions = ready && e.Enabled ? service.PlanRestock(e, to, autoPrice || chosenPrice.Kind != AutoRestockPriceKind.Manual ? 1 : chosenPrice.UnitPrice, allowTopUps: !autoPrice) : [];
             if (ready && e.Enabled)
                 actions.AddRange(service.PlanOverflow(configuration.OverflowRows(cid).Where(r => r.Matches(e.ItemId, e.IsHq)), actions));
             var can = actions.Count > 0;
@@ -486,7 +486,7 @@ public sealed partial class LowStockTab
             var age = DateTime.UtcNow - s.FetchedUtc;
             if (autoPrice) ImGui.TextUnformatted($"{s.Price:N0}");
             else if (ImGui.SmallButton($"Use {s.Price:N0}##use-{id}")) restockPrice[key] = new(s.Price, AutoRestockPriceKind.Cache, age);
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip(string.Format(Strings.StockMarketPriceHint, configuration.UndercutGil, (int)age.TotalMinutes));
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(string.Format(Strings.StockMarketPriceHint, service.PerListing(e), Strings.AutoRestockPriceLabel(s.Kind, age)));
         }
         else
         {
@@ -642,7 +642,7 @@ public sealed partial class LowStockTab
             var price = market ? default : restockPrice.TryGetValue(key, out var chosen) ? chosen : service.PriceForRestock(entry);
             int? rejected = null;
             var actions = service.PlanRestock(entry, entry.Target,
-                market ? 1 : price.UnitPrice, allowTopUps: !market && !fillOnly, freeSlots: free,
+                market || price.Kind != AutoRestockPriceKind.Manual ? 1 : price.UnitPrice, allowTopUps: !market && !fillOnly, freeSlots: free,
                 earlier: earlier, fillOnly: fillOnly, fillRetainer: seller, belowMinimum: n => rejected = Math.Max(rejected ?? 0, n));
             if (rejected.HasValue && (actions.Count == 0 || rejected > 0))
                 Plugin.ChatPrint($"{ItemName(entry.ItemId)} · {RestockPlanner.MinimumReason(entry.MinPerListing, rejected.Value)}");
@@ -687,7 +687,14 @@ public sealed partial class LowStockTab
     private static void SetRowPrice(List<PlannedAction> actions, RestockPrice price)
     {
         foreach (var action in actions.Where(a => a.TopUp == null))
-            action.RestockPrice = price with { UnitPrice = action.UnitPrice };
+        {
+            if (price.Kind == AutoRestockPriceKind.Manual) action.RestockPrice = price with { UnitPrice = action.UnitPrice };
+            else
+            {
+                action.ResolveRestockPrice = true;
+                action.UnitPrice = 0;
+            }
+        }
     }
 
     private void Restock(LowStockEntry e, List<PlannedAction> actions, RestockPrice price)
@@ -698,7 +705,8 @@ public sealed partial class LowStockTab
             var added = list.Where(a => a.TopUp == null).ToList();
             var topUps = list.Count - added.Count;
             var lines = new List<string>();
-            if (added.Count > 0) lines.Add(string.Format(Strings.LowStockListing, ItemName(e.ItemId), added.Sum(a => a.Quantity), added.Count, added[0].UnitPrice));
+            if (added.Any(a => a.ResolveRestockPrice)) lines.Add($"{ItemName(e.ItemId)} ×{added.Sum(a => a.Quantity):N0} · {Strings.StockMarketPricing}");
+            else if (added.Count > 0) lines.Add(string.Format(Strings.LowStockListing, ItemName(e.ItemId), added.Sum(a => a.Quantity), added.Count, added[0].UnitPrice));
             if (topUps > 0) lines.Add(string.Format(Strings.TopUpCount, topUps));
             lastMessage = string.Join(" · ", lines);
             executor.StartApplyActions(list);

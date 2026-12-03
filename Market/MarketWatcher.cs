@@ -137,7 +137,8 @@ public sealed unsafe class MarketWatcher : IDisposable
             if (nq.Count == 0 && hq.Count == 0) emptyThisVisit[itemId] = new LateOfferings();
             else emptyThisVisit.Remove(itemId);
         }
-        PublishOffers(itemId, new MarketScan(nq, hq) { WorldId = HomeWorldId }, true);
+        PublishOffers(itemId, new MarketScan(nq, hq) { WorldId = HomeWorldId,
+            Observation = new(listings.IsEmpty ? "confirmed_empty" : "search_readback", DateTime.UtcNow) }, true);
         return true;
     }
 
@@ -260,7 +261,8 @@ public sealed unsafe class MarketWatcher : IDisposable
             // answer, not a timeout.
             var firstLatePage = late && !repair!.HasPages;
             var scan = late ? repair!.Merge(offerings.RequestId, latePage!, HomeWorldId)
-                : new MarketScan(nqPrices, hqPrices) { WorldId = HomeWorldId };
+                : new MarketScan(nqPrices, hqPrices) { WorldId = HomeWorldId,
+                    Observation = new("first_page", DateTime.UtcNow, offerings.RequestId) };
             if (scan == null) return;
             if (!late && expectedItemId == itemId && nqPrices.Count == 0 && hqPrices.Count == 0)
                 emptyThisVisit[itemId] = new LateOfferings();
@@ -298,6 +300,8 @@ public sealed unsafe class MarketWatcher : IDisposable
 
     private static bool IsOwnRetainer(ulong retainerId)
     {
+        if (retainerId == 0) return false;
+        if (Plugin.Configuration.Snapshots.Values.Any(s => s.RetainerId == retainerId)) return true;
         var rm = RetainerManager.Instance();
         if (rm == null) return false;
         for (uint i = 0; i < rm->GetRetainerCount(); ++i)

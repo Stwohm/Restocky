@@ -11,52 +11,17 @@ public class RepriceRulesTests
 {
     private static readonly RepriceSettings Default = new();
 
-    [Fact]
-    public void Inflated_asking_price_can_drop_back_to_the_recent_sale_price()
-    {
-        var plan = AutoRepricePlanner.Plan("k", "R", [new(0, 50973, false, 1, 149_999)],
-            (_, _) => [new(60_000, "Rival", 1)], (_, _) => 0, Default, DateTime.UtcNow,
-            referencePriceFor: (item, hq) => item == 50973 && !hq ? 60_000 : null);
-
-        var action = Assert.Single(plan.Actions);
-        Assert.Equal(59_999, action.UnitPrice);
-        Assert.True(action.BypassedMaxDrop);
-        Assert.True(action.InflatedCurrent);
-        Assert.Empty(plan.NotApplied);
-    }
-
-    [Theory]
-    [InlineData(149_999, 20_000, 60_000L)]
-    [InlineData(149_999, 41_999, 60_000L)]
-    [InlineData(60_000, 30_000, 60_000L)]
-    [InlineData(149_999, 59_999, null)]
-    public void Reference_preserves_max_drop_for_crashes_and_ordinary_listings(long current, long target, long? reference)
-    {
-        var decision = RepriceRules.Decide(current, [target + 1], 0, Default, referencePrice: reference);
-
-        Assert.Equal(RepriceReason.MaxDrop, decision.Reason);
-        Assert.False(decision.Apply);
-        Assert.False(decision.BypassedMaxDrop);
-    }
-
-    [Fact]
-    public void Reference_accepts_the_exact_drop_boundary_without_changing_max_raise()
-    {
-        var drop = RepriceRules.Decide(149_999, [42_001], 0, Default, referencePrice: 60_000);
-        var raise = RepriceRules.Decide(149_999, [200_001], 0, Default, referencePrice: 60_000);
-
-        Assert.True(drop.Apply);
-        Assert.True(drop.BypassedMaxDrop);
-        Assert.Equal(RepriceReason.MaxRaise, raise.Reason);
-        Assert.False(raise.Apply);
-    }
+    internal static RepriceDecision SingleUnitQuote(long current, IReadOnlyList<long> prices, long floor,
+        RepriceSettings settings, bool includeBait = false, long? reviewedPrice = null, bool reviewedFloor = false)
+        => RepriceRules.Quote(1, current, prices.Select(p => new MarketOffer(p, "rival", 1)).ToArray(), floor,
+            settings, SalesSignal.Empty, includeBait, reviewedPrice, reviewedFloor);
 
     [Theory]
     [InlineData(200, false)]
     [InlineData(950, true)]
     public void Queued_match_does_not_override_or_consume_an_ordinary_market_change(long lowest, bool apply)
     {
-        var decision = RepriceRules.Decide(1000, [lowest, lowest + 1], 0, Default, includeBait: true);
+        var decision = SingleUnitQuote(1000, [lowest, lowest + 1], 0, Default, includeBait: true);
         Assert.Equal(apply, decision.Apply);
         Assert.False(decision.MatchedBait);
         Assert.False(decision.BypassedMaxDrop);
@@ -71,8 +36,8 @@ public class RepriceRulesTests
     {
         long[] prices = [100, 900, 920];
         var settings = new RepriceSettings { UndercutGil = 5 };
-        var normal = RepriceRules.Decide(1_000, prices, floor, settings);
-        var match = RepriceRules.Decide(1_000, prices, floor, settings, includeBait: true);
+        var normal = SingleUnitQuote(1_000, prices, floor, settings);
+        var match = SingleUnitQuote(1_000, prices, floor, settings, includeBait: true);
 
         Assert.Equal(900, normal.LowestCompetitor);
         Assert.False(normal.BypassedMaxDrop);
@@ -86,7 +51,7 @@ public class RepriceRulesTests
     [Fact]
     public void Include_bait_still_enforces_max_raise()
     {
-        var match = RepriceRules.Decide(100, [50, 100, 120], 150, Default, includeBait: true);
+        var match = SingleUnitQuote(100, [50, 100, 120], 150, Default, includeBait: true);
 
         Assert.Equal(150, match.NewPrice);
         Assert.Equal(RepriceReason.MaxRaise, match.Reason);
@@ -101,25 +66,23 @@ public class RepriceRulesTests
             new(2, 1, false, 1, 1_000), new(3, 2, true, 1, 1_000)];
         MarketOffer[] offers = [new(100, "Bait", 1), new(900, "Rival", 1), new(920, "Rival", 1)];
         var plan = AutoRepricePlanner.Plan("k", "R", listings, (_, _) => offers, (_, _) => 0,
-            Default, DateTime.UtcNow, isHeld: (id, _) => id == 2, includeBaitForPlan: (_, hq) => hq);
+            Default, DateTime.UtcNow, isHeld: (id, _) => id == 2, includeBaitForPlan: (_, hq, q) => hq && q == 1);
 
-        Assert.All(plan.Actions.Where(a => a.IsHQ), a =>
+        Assert.All(plan.Actions.Where(a => a.IsHQ && a.Quantity == 1), a =>
         {
             Assert.Equal(99, a.UnitPrice);
             Assert.True(a.BypassedMaxDrop);
         });
-        Assert.Equal(2, plan.Actions.Count(a => a.IsHQ));
+        Assert.Equal(1, plan.Actions.Count(a => a.IsHQ && a.MatchedBait));
         Assert.Equal(RepriceReason.Held, Assert.Single(plan.NotApplied).Reason);
-        var bait = Assert.Single(plan.BaitPrices);
-        Assert.Equal((2, 1u, false), bait.Key);
-        Assert.Equal(100, bait.Value);
-        Assert.False(Assert.Single(plan.Baits).IsHq);
+        Assert.Equal(100, plan.BaitPrices[(2, 1, false)]);
+        Assert.Contains(plan.Baits, b => !b.IsHq);
     }
 
     [Fact]
     public void Undercuts_lowest_competitor_by_one()
     {
-        var d = RepriceRules.Decide(80_000, new long[] { 75_000, 76_000 }, 0, Default);
+        var d = SingleUnitQuote(80_000, new long[] { 75_000, 76_000 }, 0, Default);
         Assert.True(d.Apply);
         Assert.Equal(74_999, d.NewPrice);
         Assert.Equal(RepriceReason.Undercut, d.Reason);
@@ -132,7 +95,7 @@ public class RepriceRulesTests
     [InlineData(10, RepriceReason.MaxRaise)]
     public void Floor_value_survives_when_a_clamped_price_is_not_applied(long current, RepriceReason reason)
     {
-        var decision = RepriceRules.Decide(current, [90], 100, Default);
+        var decision = SingleUnitQuote(current, [90], 100, Default);
 
         Assert.False(decision.Apply);
         Assert.Equal(reason, decision.Reason);
@@ -163,7 +126,7 @@ public class RepriceRulesTests
     [Fact]
     public void Zero_raise_limit_allows_large_increases()
     {
-        var d = RepriceRules.Decide(50_000, new long[] { 75_000 }, 0, new RepriceSettings { MaxRaisePercent = 0 });
+        var d = SingleUnitQuote(50_000, new long[] { 75_000 }, 0, new RepriceSettings { MaxRaisePercent = 0 });
         Assert.True(d.Apply);
         Assert.Equal(74_999, d.NewPrice);
     }
@@ -179,12 +142,12 @@ public class RepriceRulesTests
         };
         var listings = new[] { new LiveListing(0, 1, false, 1, 14_999), new LiveListing(1, 1, false, 1, 100_000) };
         var nearby = AutoRepricePlanner.Plan("k", "R", listings[..1], (_, _) => offers, (_, _) => 0, Default, DateTime.UtcNow);
-        Assert.Empty(nearby.Baits);
+        Assert.Single(nearby.Baits);
         Assert.Empty(nearby.Actions);
         var unchanged = Assert.Single(nearby.NotApplied);
-        Assert.Equal(15_000, unchanged.LowestCompetitor);
-        Assert.Equal(14_999, unchanged.NewPrice);
-        Assert.Equal(RepriceReason.NoChange, unchanged.Reason);
+        Assert.Equal(99_998, unchanged.LowestCompetitor);
+        Assert.Equal(99_997, unchanged.NewPrice);
+        Assert.Equal(RepriceReason.MaxRaise, unchanged.Reason);
 
         var both = AutoRepricePlanner.Plan("k", "R", listings, (_, _) => offers, (_, _) => 0, Default, DateTime.UtcNow);
         var action = Assert.Single(both.Actions);
@@ -201,7 +164,7 @@ public class RepriceRulesTests
     [InlineData(6_999, false, RepriceReason.MaxDrop)]
     public void Prefill_preserves_target_and_marks_changes_beyond_the_limit(long target, bool apply, RepriceReason reason)
     {
-        var d = RepriceRules.Decide(10_000, new[] { target + 1 }, 0, Default);
+        var d = SingleUnitQuote(10_000, new[] { target + 1 }, 0, Default);
         Assert.Equal(target, d.NewPrice);
         Assert.Equal(apply, d.Apply);
         Assert.Equal(reason, d.Reason);
@@ -224,26 +187,21 @@ public class RepriceRulesTests
     [Fact]
     public void Floor_driven_raise_is_marked_for_review()
     {
-        var d = RepriceRules.Decide(100, new long[] { 95 }, 135, Default);
+        var d = SingleUnitQuote(100, new long[] { 95 }, 135, Default);
         Assert.False(d.Apply);
         Assert.True(d.MarkForReview);
         Assert.Equal(135, d.NewPrice);
         Assert.Equal(RepriceReason.MaxRaise, d.Reason);
     }
 
-    [Theory]
-    [InlineData(22_500, 14_900)]
-    [InlineData(22_501, 99_998)]
-    [InlineData(0, 99_998)]
-    public void Low_group_exception_uses_group_max_and_inclusive_ratio(long current, long lowest)
-    {
-        Assert.Equal(lowest, LowestPriceResolver.Pick(new long[] { 14_900, 15_000, 99_998 }, ourPrice: current));
-    }
+    [Fact]
+    public void Bait_boundary_depends_only_on_the_board()
+        => Assert.Equal(99_998, LowestPriceResolver.Pick(new long[] { 14_900, 15_000, 99_998 }));
 
     [Fact]
     public void Already_at_target_is_no_change()
     {
-        var d = RepriceRules.Decide(74_999, new long[] { 75_000 }, 0, Default);
+        var d = SingleUnitQuote(74_999, new long[] { 75_000 }, 0, Default);
         Assert.False(d.Apply);
         Assert.Equal(RepriceReason.NoChange, d.Reason);
     }
@@ -251,7 +209,7 @@ public class RepriceRulesTests
     [Fact]
     public void No_competitor_keeps_price()
     {
-        var d = RepriceRules.Decide(10_000, new long[0], 0, Default);
+        var d = SingleUnitQuote(10_000, new long[0], 0, Default);
         Assert.False(d.Apply);
         Assert.Equal(RepriceReason.NoCompetitor, d.Reason);
     }
@@ -261,7 +219,7 @@ public class RepriceRulesTests
     {
         // 2026-11-18: one 11,111 listing, real price ~75K. Only one competitor, so the
         // outlier filter cannot help; the max-drop guard must stop it.
-        var d = RepriceRules.Decide(75_000, new long[] { 11_111 }, 0, Default);
+        var d = SingleUnitQuote(75_000, new long[] { 11_111 }, 0, Default);
         Assert.False(d.Apply);
         Assert.Equal(RepriceReason.MaxDrop, d.Reason);
         Assert.Equal(11_110, d.NewPrice);
@@ -270,7 +228,7 @@ public class RepriceRulesTests
     [Fact]
     public void Bait_listing_with_real_cluster_behind_it_is_ignored()
     {
-        var d = RepriceRules.Decide(78_000, new long[] { 11_111, 75_000, 75_500, 76_000 }, 0, Default);
+        var d = SingleUnitQuote(78_000, new long[] { 11_111, 75_000, 75_500, 76_000 }, 0, Default);
         Assert.True(d.Apply);
         Assert.Equal(74_999, d.NewPrice);
         Assert.Equal(RepriceReason.Outlier, d.Reason);
@@ -279,7 +237,7 @@ public class RepriceRulesTests
     [Fact]
     public void Floor_clamps_the_target()
     {
-        var d = RepriceRules.Decide(60_000, new long[] { 50_000, 51_000 }, floor: 55_000, Default);
+        var d = SingleUnitQuote(60_000, new long[] { 50_000, 51_000 }, floor: 55_000, Default);
         Assert.True(d.Apply);
         Assert.Equal(55_000, d.NewPrice);
         Assert.Equal(RepriceReason.Floor, d.Reason);
@@ -288,7 +246,7 @@ public class RepriceRulesTests
     [Fact]
     public void Floor_equal_to_current_is_no_change()
     {
-        var d = RepriceRules.Decide(55_000, new long[] { 50_000 }, floor: 55_000, Default);
+        var d = SingleUnitQuote(55_000, new long[] { 50_000 }, floor: 55_000, Default);
         Assert.False(d.Apply);
         Assert.Equal(RepriceReason.NoChange, d.Reason);
     }
@@ -297,7 +255,7 @@ public class RepriceRulesTests
     public void Max_drop_zero_disables_the_guard()
     {
         var s = new RepriceSettings { MaxDropPercent = 0 };
-        var d = RepriceRules.Decide(75_000, new long[] { 11_111 }, 0, s);
+        var d = SingleUnitQuote(75_000, new long[] { 11_111 }, 0, s);
         Assert.True(d.Apply);
     }
 
@@ -305,7 +263,7 @@ public class RepriceRulesTests
     public void Drop_exactly_at_limit_is_allowed()
     {
         // 100 -> 70 is exactly 30%.
-        var d = RepriceRules.Decide(100, new long[] { 71 }, 0, Default);
+        var d = SingleUnitQuote(100, new long[] { 71 }, 0, Default);
         Assert.True(d.Apply);
         Assert.Equal(70, d.NewPrice);
     }
@@ -314,7 +272,7 @@ public class RepriceRulesTests
     public void Price_never_goes_below_one()
     {
         var s = new RepriceSettings { MaxDropPercent = 0, UndercutGil = 5 };
-        var d = RepriceRules.Decide(10, new long[] { 2 }, 0, s);
+        var d = SingleUnitQuote(10, new long[] { 2 }, 0, s);
         Assert.Equal(1, d.NewPrice);
     }
 
@@ -482,7 +440,7 @@ public class RepriceRulesTests
     public void Cheaper_opposite_quality_offer_only_competes_when_matching_is_off(bool hq, bool match, long target)
     {
         MarketOffer[] same = [new(1000, "Same", 1)];
-        MarketOffer[] other = [new(900, "Other", 2)];
+        MarketOffer[] other = [new(900, "Other", 1)];
         var scan = new MarketScan(hq ? other : same, hq ? same : other);
         string? competitor = null;
         var plan = AutoRepricePlanner.Plan("key", "Retainer", [new(0, 1, hq, 1, 1050)],
@@ -491,7 +449,7 @@ public class RepriceRulesTests
                 competitor = MarketOfferFormat.RepriceCompetitor(offers, match, decision.LowestCompetitor));
         var action = Assert.Single(plan.Actions);
         Assert.Equal(target, action.UnitPrice);
-        Assert.Equal(match ? "Same 1x" : "Other 2x;Same 1x", action.Undercutters);
+        Assert.Equal(match ? "Same 1x" : "Other 1x;Same 1x", action.Undercutters);
         var chosenHq = (match ? hq : !hq) ? "true" : "false";
         Assert.Equal($"quality_pool={(match ? "same" : "both")} lowest_hq={chosenHq} lowest={target + 1}", competitor);
     }
@@ -539,11 +497,11 @@ public class RepriceRulesTests
     {
         var cache = new MarketCache();
         cache.Replace(1, new MarketScan([new(100, "NQ", 1)], [new(500, "HQ", 1)]));
-        Assert.Equal(500, cache.GetLowest(1, true, true, 110));
-        Assert.Equal(100, cache.GetLowest(1, true, false, 110));
-        Assert.Equal(500, cache.GetLowest(1, true, false, 510));
+        Assert.Equal(500, cache.GetLowest(1, true, true));
+        Assert.Equal(500, cache.GetLowest(1, true, false));
+        Assert.Equal(500, cache.GetLowest(1, true, false));
         cache.Replace(1, new MarketScan([new(100, "NQ", 1)], []));
-        Assert.Equal(0, cache.GetLowest(1, true, true, 510));
+        Assert.Equal(0, cache.GetLowest(1, true, true));
     }
 
     [Fact]

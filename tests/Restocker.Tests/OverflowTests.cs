@@ -33,7 +33,8 @@ public class OverflowTests
         var slots = new SlotPlans { [a.Key] = [new(Ore, false, 1, 6)] };
         var result = AutoRestockPlanner.Plan([], [a,b], Bag(10), new(), (_,_) => false, (_,_) => 90, slotPlans: slots);
         var action = Assert.Single(Assert.Single(result).Actions);
-        Assert.Equal((a.Key, 6, 90L), (action.RetainerKey, action.Quantity, action.UnitPrice));
+        Assert.Equal((a.Key, 6), (action.RetainerKey, action.Quantity));
+        Assert.True(action.ResolveRestockPrice);
         Assert.True(action.FullPlannedLot);
     }
 
@@ -80,7 +81,7 @@ public class OverflowTests
         var b = Seller(2, 0);
         var slots = new SlotPlans { [a.Key] = [new(Wood, false, 1, 9)] };
         var result = OverflowPlanner.Plan([new(Ore, false, 1, 5)], [], [a, b], Bag(50), slots, [],
-            (_,_) => false, null, (_,_) => new(60, AutoRestockPriceKind.Listing), false, a.Key);
+            (_,_) => false, null, (_,_) => new(60, AutoRestockPriceKind.Manual), false, a.Key);
         var action = Assert.Single(Assert.Single(result).Actions);
         Assert.Equal(a.Key, action.RetainerKey);
         var layout = slots.Layout(a);
@@ -127,7 +128,7 @@ public class OverflowTests
         var a = Seller(1, 0);
         var entry = new LowStockEntry { ItemId = Ore, MinPerListing = minimum, Enabled = enabled };
         var plan = OverflowPlanner.Plan([new(Ore, false, 1, 10)], [entry], [a], Bag(9), new(), [],
-            (_,_) => held, (_,_) => 3, (_,_) => new(50, AutoRestockPriceKind.Listing), true);
+            (_,_) => held, (_,_) => 3, (_,_) => new(50, AutoRestockPriceKind.Manual), true);
         Assert.Equal(expected, plan.SelectMany(p => p.Actions).Sum(a => a.Quantity));
     }
 

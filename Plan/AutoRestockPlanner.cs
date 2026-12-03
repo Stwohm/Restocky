@@ -45,20 +45,17 @@ internal static class AutoRestockPlanner
             var sellOn = plannedTarget > 0 ? null : entry.PreferredRetainers.GetValueOrDefault(owner.CharacterContentId);
             var preferences = plannedTarget > 0 ? [] : tracker.PreferredRetainers(itemId, hq, keys);
             var preferred = retainers.FirstOrDefault(r => sellOn != null ? r.RetainerName == sellOn : r.Key == preferences.FirstOrDefault());
-            var floor = floorFor(itemId, hq);
-            var (price, kind, _) = existing.Any() ? RestockPricing.FromListings(existing, floor)
-                : floor > uint.MaxValue ? new RestockPrice(0, AutoRestockPriceKind.OutOfRange)
-                : new RestockPrice(1, AutoRestockPriceKind.Pending); // layout only, priced at execution
-            if (price == 0)
+            const AutoRestockPriceKind kind = AutoRestockPriceKind.Pending;
+            if (floorFor(itemId, hq) > uint.MaxValue)
             {
-                plans.Add(new AutoRestockPlan(itemId, hq, kind, new(), RetainerName: preferred?.RetainerName));
+                plans.Add(new(itemId, hq, AutoRestockPriceKind.OutOfRange, [], RetainerName: preferred?.RetainerName));
                 continue;
             }
 
             var sources = Sources(itemId, hq, retainers, character, keepFor?.Invoke(itemId, hq) ?? 0);
             int? rejected = null;
             var actions = RestockPlanner.Plan(itemId, hq, target, listedUnits,
-                RestockPlanner.PerListing(entry, existing.Select(l => l.Quantity)), price, sources, free,
+                RestockPlanner.PerListing(entry, existing.Select(l => l.Quantity)), 1, sources, free,
                 preferences, sellOn, retainers, slotPlans, earlier, fullPlannedLots: missing.HasValue, minimum: entry.MinPerListing,
                 enforceMinimum: true, belowMinimum: n => rejected = Math.Max(rejected ?? 0, n));
             var note = rejected.HasValue && (actions.Count == 0 || rejected > 0)
@@ -74,12 +71,11 @@ internal static class AutoRestockPlanner
                 plans.Add(new AutoRestockPlan(itemId, hq, kind, actions, reason, retainer?.RetainerName, note));
                 continue;
             }
-            if (kind == AutoRestockPriceKind.Pending)
-                foreach (var action in actions)
-                {
-                    action.ResolveRestockPrice = true;
-                    action.UnitPrice = 0;
-                }
+            foreach (var action in actions)
+            {
+                action.ResolveRestockPrice = true;
+                action.UnitPrice = 0;
+            }
             earlier.AddRange(actions);
             foreach (var action in actions) free[action.RetainerKey]--;
             plans.Add(new AutoRestockPlan(itemId, hq, kind, actions, LotNote: note, Minimum: entry.MinPerListing));
@@ -89,8 +85,7 @@ internal static class AutoRestockPlanner
             RestockPrice Price(uint id, bool hq)
             {
                 var floor = floorFor(id, hq);
-                return listings[(id, hq)].Any() ? RestockPricing.FromListings(listings[(id, hq)], floor)
-                    : floor > uint.MaxValue ? new(0, AutoRestockPriceKind.OutOfRange) : new(0, AutoRestockPriceKind.Pending);
+                return floor > uint.MaxValue ? new(0, AutoRestockPriceKind.OutOfRange) : new(0, AutoRestockPriceKind.Pending);
             }
             plans.AddRange(OverflowPlanner.Plan(overflow, tracked, retainers, character, slotPlans ?? new(),
                 earlier, isHeld, keepFor, Price, automatic: true));

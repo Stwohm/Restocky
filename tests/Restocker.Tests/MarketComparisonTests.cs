@@ -118,7 +118,7 @@ public class MarketComparisonTests
     {
         var prices = new long[rivals];
         Array.Fill(prices, 275);
-        var decision = RepriceRules.Decide(275, prices, 0, new());
+        var decision = RepriceRulesTests.SingleUnitQuote(275, prices, 0, new());
         Assert.True(decision.Apply);
         Assert.Equal(274, decision.NewPrice);
     }

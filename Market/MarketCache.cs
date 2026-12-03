@@ -38,10 +38,13 @@ public static class MarketOfferFormat
     }
 }
 
+public sealed record BoardObservation(string Scope, DateTime Utc, int? Request = null);
+
 /// <summary>One home-world response. Every pricing view uses offers from the same scan.</summary>
 public sealed class MarketScan
 {
     internal uint WorldId { get; init; }
+    internal BoardObservation? Observation { get; init; }
     private readonly MarketOffer[] nq;
     private readonly MarketOffer[] hq;
     private readonly MarketOffer[] all;
@@ -59,12 +62,13 @@ public sealed class MarketScan
     public IReadOnlyList<MarketOffer> Competitors(bool isHQ, bool matchQuality)
         => matchQuality ? (isHQ ? hq : nq) : all;
 
-    internal long Lowest(bool isHq, bool matchQuality, long ourPrice = 0)
-        => LowestPriceResolver.Pick(Competitors(isHq, matchQuality).Select(o => o.Price).ToArray(), ourPrice: ourPrice);
+    internal long Lowest(bool isHq, bool matchQuality)
+        => LowestPriceResolver.Pick(Competitors(isHq, matchQuality).Select(o => o.Price).ToArray());
 }
 
 public sealed record CachedMarketPrice(uint WorldId, uint ItemId, DateTime UpdatedUtc, long Nq, long Hq, long Combined)
 {
+    public BoardObservation? Observation { get; init; }
     public MarketOffer[]? Offers { get; init; }
 }
 
@@ -87,6 +91,7 @@ public sealed class MarketCache
                 scan.Lowest(false, true), scan.Lowest(true, true), scan.Lowest(false, false));
             prices[(scan.WorldId, itemId)] = price with
             {
+                Observation = scan.Observation,
                 Offers = scan.Competitors(false, false).ToArray(),
             };
             if (prices.Count > SavedPriceLimit)
@@ -101,11 +106,11 @@ public sealed class MarketCache
         {
             if (!prices.TryGetValue((worldId, itemId), out var row) || row.Offers == null) return null;
             return (new MarketScan(row.Offers.Where(o => !o.IsHQ), row.Offers.Where(o => o.IsHQ))
-                { WorldId = worldId }, row.UpdatedUtc);
+                { WorldId = worldId, Observation = row.Observation }, row.UpdatedUtc);
         }
     }
 
-    private (long Lowest, DateTime UpdatedUtc)? SavedLowest(uint worldId, uint itemId, bool isHq, bool matchQuality, long ourPrice)
+    private (long Lowest, DateTime UpdatedUtc)? SavedLowest(uint worldId, uint itemId, bool isHq, bool matchQuality)
     {
         lock (prices)
         {
@@ -115,11 +120,10 @@ public sealed class MarketCache
         }
     }
 
-    internal (long Lowest, DateTime UpdatedUtc)? CachedLowest(uint worldId, uint itemId, bool isHq, bool matchQuality,
-        long ourPrice = 0)
+    internal (long Lowest, DateTime UpdatedUtc)? CachedLowest(uint worldId, uint itemId, bool isHq, bool matchQuality)
         => GetScan(itemId) is { } current && current.Scan.WorldId == worldId
-            ? (current.Scan.Lowest(isHq, matchQuality, ourPrice), current.UpdatedUtc)
-            : SavedLowest(worldId, itemId, isHq, matchQuality, ourPrice);
+            ? (current.Scan.Lowest(isHq, matchQuality), current.UpdatedUtc)
+            : SavedLowest(worldId, itemId, isHq, matchQuality);
 
     internal void RestorePrices(IEnumerable<CachedMarketPrice> saved)
     {
@@ -149,6 +153,6 @@ public sealed class MarketCache
     public IReadOnlyList<MarketOffer> GetOffers(uint itemId, bool isHQ, bool matchQuality)
         => store.TryGetValue(itemId, out var entry) ? entry.Scan.Competitors(isHQ, matchQuality) : Array.Empty<MarketOffer>();
 
-    public long GetLowest(uint itemId, bool isHQ, bool matchQuality, long ourPrice = 0)
-        => GetScan(itemId)?.Scan.Lowest(isHQ, matchQuality, ourPrice) ?? 0;
+    public long GetLowest(uint itemId, bool isHQ, bool matchQuality)
+        => GetScan(itemId)?.Scan.Lowest(isHQ, matchQuality) ?? 0;
 }

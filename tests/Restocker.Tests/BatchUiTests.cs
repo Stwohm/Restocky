@@ -32,7 +32,7 @@ public sealed class BatchUiTests
     [InlineData(75, true, false)]
     public void Floor_raise_requires_review_of_the_actual_floor(long reviewed, bool floorLink, bool applies)
     {
-        var decision = RepriceRules.Decide(56, [57], 76, new(), reviewedPrice: reviewed, reviewedFloor: floorLink);
+        var decision = RepriceRulesTests.SingleUnitQuote(56, [57], 76, new(), reviewedPrice: reviewed, reviewedFloor: floorLink);
         Assert.Equal(applies, decision.Apply);
         Assert.Equal(applies, decision.MatchedPrice);
         Assert.Equal(76, decision.NewPrice);

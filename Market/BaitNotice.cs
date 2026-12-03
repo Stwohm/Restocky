@@ -9,7 +9,10 @@ public sealed record BaitNotice(
     bool IsHq,
     string Retainer,
     IReadOnlyList<MarketOffer> Baits,
-    long RealLowest);
+    long RealLowest, int Quantity = 1)
+{
+    internal long MatchPrice => RepriceRules.LotPrice(Baits, Quantity);
+}
 
 public static class BaitFinder
 {
@@ -32,5 +35,5 @@ public static class BaitFinder
 
     /// <summary>Session de-duplication key: same seller, item and price is reported once.</summary>
     public static string Key(BaitNotice n) =>
-        $"{n.ItemId}:{n.IsHq}:" + string.Join("|", n.Baits.Select(b => $"{b.Seller}@{b.Price}x{b.Quantity}"));
+        $"{n.ItemId}:{n.IsHq}:{n.Quantity}:" + string.Join("|", n.Baits.Select(b => $"{b.Seller}@{b.Price}x{b.Quantity}"));
 }

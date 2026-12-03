@@ -35,13 +35,15 @@ public enum RepriceReason
     Held,
     MaxRaise,
     NoData,
+    RecentSales,
+    WeakEvidence,
 }
 
 public sealed class RepriceSettings
 {
     public int UndercutGil { get; init; } = 1;
 
-    /// <summary>Skip when the new price is more than this % below the current price or its sales reference. 0 disables.</summary>
+    /// <summary>Skip when the new price is more than this % below the current price. 0 disables.</summary>
     public double MaxDropPercent { get; init; } = 30;
     public double MaxRaisePercent { get; init; } = 30;
 
@@ -58,16 +60,29 @@ public readonly record struct RepriceDecision(
     // Fork: manual prefill keeps the proposed price for either guarded change.
     public bool MarkForReview => Reason is RepriceReason.MaxDrop or RepriceReason.MaxRaise;
     public bool BypassedMaxDrop { get; init; }
-    internal bool InflatedCurrent { get; init; }
+    internal int Quantity { get; init; }
+    internal BoardObservation? Observation { get; init; }
+    internal IReadOnlyList<MarketOffer>? Offers { get; init; }
+    internal int PurchaseGroups { get; init; }
+    internal int KnownBuyers { get; init; }
+    internal int OwnSalesRemoved { get; init; }
+    internal bool DemandSupported { get; init; }
+    internal bool Supported { get; init; }
+    internal bool Weak { get; init; }
+    internal string? Rule { get; init; }
+    internal long? H { get; init; }
+    internal bool HValid { get; init; }
+    internal long? H30 { get; init; }
+    internal long? Own { get; init; }
+    internal long LotPrice { get; init; }
+    internal long BaitBoundary { get; init; }
     internal bool MatchedBait { get; init; }
     internal bool MatchedPrice { get; init; }
     internal long ClampedFloor { get; init; }
 }
 
 /// <summary>
-/// Pure price rule for the auto / full-cycle path:
-/// lowest competitor (outliers ignored) - undercut, clamped to the item floor,
-/// refused when the change exceeds the configured drop or raise limit.
+/// Quotes the requested lot against observed offers and completed external sales.
 /// The caller selects the competitor pool using the listing's Match quality setting.
 /// </summary>
 public static class RepriceRules
@@ -81,6 +96,8 @@ public static class RepriceRules
         RepriceReason.MaxRaise => "max_raise",
         RepriceReason.NoChange => "no_change",
         RepriceReason.NoCompetitor => "no_competitor",
+        RepriceReason.RecentSales => "recent_sales",
+        RepriceReason.WeakEvidence => "weak_evidence",
         RepriceReason.NoData => "no_data",
         RepriceReason.Error => "error",
         RepriceReason.Manual => "manual",
@@ -88,71 +105,93 @@ public static class RepriceRules
         _ => r.ToString().ToLowerInvariant(),
     };
 
-    /// <param name="currentPrice">Our current asking price for this listing.</param>
-    /// <param name="competitorPricesAscending">Other sellers' unit prices, selected quality pool, ascending. Own retainers excluded.</param>
-    /// <param name="floor">Per-item minimum price. 0 = none.</param>
-    public static RepriceDecision Decide(
-        long currentPrice,
-        IReadOnlyList<long> competitorPricesAscending,
-        long floor,
-        RepriceSettings settings,
-        bool includeBait = false,
-        long? reviewedPrice = null, bool reviewedFloor = false, long? referencePrice = null)
+    // A standard stack of 99 includes 89 by policy. Other lots use the exact 90% boundary.
+    internal static bool SameLot(int q, int units) => q > 0 && units > 0
+        && (10L * units >= 9L * q || q == 99 && units == 89) && units < 2L * q;
+
+    internal static long LotPrice(IEnumerable<MarketOffer> offers, int q) => offers.GroupBy(o => o.Price)
+        .FirstOrDefault(level => level.Any(o => SameLot(q, o.Quantity))
+            || level.Count(o => o.Quantity * 2L >= q && o.Quantity < 2L * q) >= 2)?.Key ?? 0;
+
+    internal static RepriceDecision Quote(int quantity, long current, IReadOnlyList<MarketOffer> offers,
+        long floor, RepriceSettings settings, SalesSignal sales, bool includeBait = false,
+        long? reviewedPrice = null, bool reviewedFloor = false, bool held = false)
     {
-        if (competitorPricesAscending.Count == 0)
-            return new RepriceDecision(currentPrice, false, RepriceReason.NoCompetitor, 0);
-
-        var raw = competitorPricesAscending[0];
-        var picked = LowestPriceResolver.Pick(competitorPricesAscending, settings.OutlierMaxGroupSize, settings.OutlierGapRatio, currentPrice);
-        var lowest = includeBait ? competitorPricesAscending.FirstOrDefault(price => price > 0) : picked;
-        var matchedBait = lowest > 0 && lowest < picked;
-        if (matchedBait) picked = lowest;
-        if (picked <= 0)
-            return new RepriceDecision(currentPrice, false, RepriceReason.Error, 0);
-
-        var reason = !includeBait && picked != raw ? RepriceReason.Outlier : RepriceReason.Undercut;
-        var target = Math.Max(1, picked - Math.Max(0, settings.UndercutGil));
-
-        if (floor > 0 && target < floor)
+        var result = Choose(quantity, current, offers, floor, settings, sales, includeBait, reviewedPrice, reviewedFloor, held);
+        return result with
         {
-            target = floor;
-            reason = RepriceReason.Floor;
-        }
-
-        if (target == currentPrice)
-            return new RepriceDecision(target, false, RepriceReason.NoChange, picked) { ClampedFloor = reason == RepriceReason.Floor ? floor : 0 };
-
-        var clampedFloor = reason == RepriceReason.Floor ? floor : 0;
-        var (guard, dropReference) = CheckLimits(currentPrice, target, settings.MaxDropPercent, settings.MaxRaisePercent, referencePrice);
-        if (guard is { } limit)
-        {
-            if (matchedBait && limit == RepriceReason.MaxDrop)
-                return new RepriceDecision(target, true, reason, picked) { BypassedMaxDrop = true, MatchedBait = true, ClampedFloor = clampedFloor };
-            if ((limit != RepriceReason.MaxRaise || clampedFloor == 0 || (reviewedFloor && reviewedPrice == clampedFloor))
-                && !matchedBait && reviewedPrice is > 0
-                && Math.Sign(target - currentPrice) == Math.Sign(reviewedPrice.Value - currentPrice)
-                && Math.Abs(target - currentPrice) <= Math.Abs(reviewedPrice.Value - currentPrice) + reviewedPrice.Value * 0.05m)
-                return new RepriceDecision(target, true, reason, picked) { MatchedPrice = true, ClampedFloor = clampedFloor };
-            return new RepriceDecision(target, false, limit, picked) { ClampedFloor = clampedFloor };
-        }
-
-        return new RepriceDecision(target, true, reason, picked)
-        {
-            BypassedMaxDrop = dropReference.HasValue,
-            InflatedCurrent = dropReference.HasValue,
-            MatchedBait = matchedBait,
-            ClampedFloor = clampedFloor,
+            Quantity = quantity, H = sales.H, HValid = sales.Valid, H30 = sales.H30, Own = sales.Own, Offers = offers,
+            PurchaseGroups = sales.Groups, KnownBuyers = sales.KnownBuyers, OwnSalesRemoved = sales.MatchedOwn
         };
     }
 
-    // The editor and confirmation also check the actual proposal, including manual edits.
-    internal static (RepriceReason? Limit, long? DropReference) CheckLimits(
-        long current, long proposed, double maxDrop, double maxRaise, long? reference)
+    private static RepriceDecision Choose(int quantity, long current, IReadOnlyList<MarketOffer> offers,
+        long floor, RepriceSettings settings, SalesSignal sales, bool includeBait,
+        long? reviewedPrice, bool reviewedFloor, bool held)
     {
-        var limit = LimitExceeded(current, proposed, maxDrop, maxRaise);
-        if (limit == RepriceReason.MaxDrop && reference is { } basis && ReferencePrice.IsInflated(current, basis, maxRaise))
-            return (LimitExceeded(basis, proposed, maxDrop, 0), basis);
-        return (limit, null);
+        if (held) return new(current, false, RepriceReason.Held, 0);
+        if (quantity <= 0 || floor > uint.MaxValue) return new(current, false, RepriceReason.Error, 0);
+        var board = offers.Where(o => o.Price is > 0 and <= uint.MaxValue && o.Quantity > 0).OrderBy(o => o.Price).ToArray();
+        var boundary = LowestPriceResolver.Pick(board.Select(o => o.Price).ToArray(), settings.OutlierMaxGroupSize, settings.OutlierGapRatio);
+        var p = LotPrice(board.Where(o => o.Price >= boundary), quantity);
+        var bait = includeBait ? LotPrice(board.Where(o => o.Price < boundary), quantity) : 0;
+        var matchedBait = bait > 0;
+        if (matchedBait) p = bait;
+        var undercut = Math.Max(0, settings.UndercutGil);
+        var demand = p > 0 && sales.Supports(p, quantity);
+        var supported = !matchedBait && p > 0 && (sales.Valid && SalesSignal.Within(p, sales.H!.Value) || demand);
+        var reason = !matchedBait && board.Length > 0 && boundary > board[0].Price ? RepriceReason.Outlier : RepriceReason.Undercut;
+        string rule;
+        long target;
+        if (p > 0 && (matchedBait || supported || !sales.Valid))
+        {
+            target = p - undercut;
+            rule = matchedBait ? "match_bait" : supported ? "supported_board" : "unsupported_board";
+        }
+        else if (sales.Valid)
+        {
+            target = sales.H!.Value;
+            reason = RepriceReason.RecentSales;
+            rule = p > 0 ? "board_conflicts_with_sales" : "recent_sales";
+            supported = true;
+        }
+        else if (boundary > 0)
+        {
+            target = Math.Max(1, boundary - undercut);
+            rule = "off_class_board";
+            if (sales.H30 is { } basis && Math.Abs(target - basis) * 10m > 3m * basis)
+            {
+                target = basis;
+                rule = "off_class_board_guarded_by_h30";
+            }
+            reason = RepriceReason.WeakEvidence;
+        }
+        else if ((sales.H30 ?? sales.Own) is { } thin)
+        {
+            target = thin;
+            reason = RepriceReason.WeakEvidence;
+            rule = sales.H30.HasValue ? "sales_30d" : "own_sale_30d";
+        }
+        else return new(current, false, RepriceReason.NoCompetitor, 0) { Rule = "wait" };
+
+        var weak = reason == RepriceReason.WeakEvidence;
+        var clamped = floor > Math.Max(1, target) ? floor : 0;
+        target = Math.Clamp(Math.Max(floor, target), 1, uint.MaxValue);
+        if (clamped > 0 && reason is RepriceReason.Outlier or RepriceReason.Undercut) reason = RepriceReason.Floor;
+        var d = new RepriceDecision(target, true, reason, p > 0 ? p : boundary)
+        {
+            LotPrice = p, BaitBoundary = boundary, Rule = rule, Supported = supported, DemandSupported = demand, Weak = weak,
+            ClampedFloor = clamped, MatchedBait = matchedBait
+        };
+        if (target == current) return d with { Apply = false, Reason = RepriceReason.NoChange };
+        if (supported || LimitExceeded(current, target, settings.MaxDropPercent, settings.MaxRaisePercent) is not { } guard)
+            return d;
+        if (matchedBait && guard == RepriceReason.MaxDrop) return d with { BypassedMaxDrop = true };
+        if (!matchedBait && reviewedPrice is > 0 && (guard != RepriceReason.MaxRaise || clamped == 0 || reviewedFloor && reviewedPrice == clamped)
+            && Math.Sign(target - current) == Math.Sign(reviewedPrice.Value - current)
+            && Math.Abs(target - current) <= Math.Abs(reviewedPrice.Value - current) + reviewedPrice.Value * 0.05m)
+            return d with { MatchedPrice = true };
+        return d with { Apply = false, Reason = guard };
     }
 
     public static RepriceReason? LimitExceeded(long current, long proposed, double maxDrop, double maxRaise)

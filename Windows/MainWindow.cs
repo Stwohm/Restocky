@@ -274,7 +274,7 @@ public sealed class MainWindow : Window, IDisposable
             configuration.Save();
         }
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("A new price more than this % below the current one is NOT applied; it is logged as max_drop.");
+            ImGui.SetTooltip("Reviews drops beyond this percentage when the target lacks sales support.");
 
         var maxRaise = (float)configuration.MaxRaisePercent;
         ImGui.SetNextItemWidth(120);
@@ -458,8 +458,9 @@ public sealed class MainWindow : Window, IDisposable
             else
                 ImGui.TextDisabled("—");
             ImGui.TableNextColumn();
-            var nq = marketCache.GetLowest(id, false, true);
-            var hq = marketCache.GetLowest(id, true, true);
+            var world = Plugin.Instance.MarketWatcher.HomeWorldId;
+            var nq = marketCache.CachedLowest(world, id, false, true)?.Lowest ?? 0;
+            var hq = marketCache.CachedLowest(world, id, true, true)?.Lowest ?? 0;
             var marketText = (nq > 0 ? nq.ToString("N0") : "") + (hq > 0 ? (nq > 0 ? " / " : "") + hq.ToString("N0") + " HQ" : "");
             if (marketText.Length == 0) ImGui.TextDisabled("not fetched");
             else ImGui.TextUnformatted(marketText);

@@ -142,7 +142,7 @@ public sealed unsafe partial class Executor : IDisposable
     internal Dictionary<(string Retainer, int Slot, uint ItemId, bool IsHq), long> GuardedPrices { get; } = new();
     private readonly Dictionary<string, Dictionary<(int Slot, uint ItemId, bool IsHq), long>> lastBaitPrices = new();
 
-    internal void QueueBaitMatch(uint itemId, bool isHq) => baitMatches.Queue(itemId, isHq);
+    internal void QueueBaitMatch(uint itemId, bool isHq, int q) => baitMatches.Queue(itemId, isHq, q);
 
     internal Dictionary<(int Slot, uint ItemId, bool IsHq), long> LastBaitPricesFor(string retainerKey)
     {
@@ -364,9 +364,7 @@ public sealed unsafe partial class Executor : IDisposable
         unconfirmedTopUpItems.Clear();
         pendingReprice = null;
         autoRestockSnapshots.Clear();
-        restockPrices.Clear();
-        restockBaits.Clear();
-        reportedRestockBaits.Clear();
+        restockScans.Clear();
         restockComparing = false;
         historyRequested.Clear();
         historyRetainerKey = null;
@@ -918,10 +916,10 @@ public sealed unsafe partial class Executor : IDisposable
         PrefillSummary.Clear();
     }
 
-    internal ChatEvent GuardEvent(uint item, bool hq, string retainer, long current, long proposed, RepriceReason reason, long floor)
-        => new(ChatCategory.Guards, "", item, hq, retainer, current, proposed,
+    internal ChatEvent GuardEvent(uint item, bool hq, string retainer, long current, long proposed, RepriceReason reason, long floor, int quantity, bool weak = false)
+        => new(ChatCategory.Guards, weak ? " · " + Strings.WeakEvidence : "", item, hq, retainer, current, proposed,
             reason == RepriceReason.MaxRaise ? configuration.MaxRaisePercent : configuration.MaxDropPercent,
-            !configuration.IsHeld(item, hq), Floor: floor);
+            !configuration.IsHeld(item, hq), Floor: floor, Quantity: quantity);
 
     private void ObserveListingsNow()
     {
@@ -1067,15 +1065,25 @@ public sealed unsafe partial class Executor : IDisposable
         var since = JobFetchStartUtc;
         var allListings = correction ? ReadLiveListings() : live;
         var now = DateTime.UtcNow;
+        long Floor(uint item, bool hq) => configuration.EffectiveFloorFor(item, hq, costLedger, key,
+            allListings.Where(l => l.ItemId == item && l.IsHQ == hq).Sum(l => (long)l.Quantity)).Price;
+        BoardObservation? observation = null;
         var plan = AutoRepricePlanner.Plan(
             key,
             job.RetainerName,
             live,
-            (item, hq) => marketCache != null && !MarketFetchTimedOut(item) && marketCache.HasDataSince(item, since)
-                ? marketCache.GetOffers(item, hq, configuration.MatchQuality.For(item, hq))
-                : null,
-            (itemId, hq) => configuration.EffectiveFloorFor(itemId, hq, costLedger, key,
-                allListings.Where(l => l.ItemId == itemId && l.IsHQ == hq).Sum(l => (long)l.Quantity)).Price,
+            (item, hq) =>
+            {
+                var scan = marketCache?.CachedScan(Plugin.Instance.MarketWatcher.HomeWorldId, item);
+                observation = null;
+                if (scan == null) return null;
+                var usable = MarketFetchTimedOut(item)
+                    ? scan.Value.UpdatedUtc <= now && now - scan.Value.UpdatedUtc < TimeSpan.FromHours(configuration.AutoRestockMaxScanAgeHours)
+                    : scan.Value.UpdatedUtc >= since;
+                observation = usable ? scan.Value.Scan.Observation : null;
+                return usable ? scan.Value.Scan.Competitors(hq, configuration.MatchQuality.For(item, hq)) : null;
+            },
+            Floor,
             configuration.ToRepriceSettings(),
             now,
             configuration.IsHeld,
@@ -1087,7 +1095,11 @@ public sealed unsafe partial class Executor : IDisposable
                     DateTime.UtcNow, decision, matchQuality, dropped);
                 var competitor = MarketOfferFormat.RepriceCompetitor(offers, matchQuality, decision.LowestCompetitor);
                 var reason = RepriceRules.ReasonCode(decision.Reason);
-                if (decision.InflatedCurrent) reason += ", inflated_current";
+                Plugin.Instance?.RecordQuote("reprice", listing.ItemId, listing.IsHQ, listing.Quantity, listing.UnitPrice,
+                    Floor(listing.ItemId, listing.IsHQ), decision, key, listing.Slot);
+                if (decision.Weak && !decision.Apply && !decision.MarkForReview)
+                    ChatEvents.Add(new(ChatCategory.Prices, " · " + Strings.WeakEvidence, listing.ItemId, listing.IsHQ,
+                        job.RetainerName, listing.UnitPrice, decision.NewPrice, Match: true, Floor: decision.ClampedFloor, Quantity: listing.Quantity));
                 var details = $"{job.RetainerName} slot={listing.Slot} item={listing.ItemId} hq={listing.IsHQ} old={listing.UnitPrice:N0} {competitor} target={decision.NewPrice:N0}";
                 if (decision.Reason is RepriceReason.MaxDrop or RepriceReason.MaxRaise or RepriceReason.Error)
                     log.Warning($"[Restocker] not applied ({reason}): {details}");
@@ -1097,7 +1109,7 @@ public sealed unsafe partial class Executor : IDisposable
             baitMatches.IncludeBaitForPlan,
             MarketFetchTimedOut,
             PriceMatches.ForPlan, PriceMatches.ReviewedFloor,
-            (item, hq) => Plugin.Instance.ReferencePriceFor(item, hq, now));
+            (item, hq, q) => Plugin.Instance.SalesFor(item, hq, q, now), () => observation);
 
         if (correction)
         {
@@ -1136,7 +1148,7 @@ public sealed unsafe partial class Executor : IDisposable
     private void ReportGuardedPrice(string key, PriceHistoryRow row)
     {
         GuardedPrices[(key, row.Slot, row.ItemId, row.Hq)] = row.NewPrice;
-        skippedSummaryRows[row] = GuardEvent(row.ItemId, row.Hq, row.Retainer, row.OldPrice, row.NewPrice, row.Reason, row.ClampedFloor);
+        skippedSummaryRows[row] = GuardEvent(row.ItemId, row.Hq, row.Retainer, row.OldPrice, row.NewPrice, row.Reason, row.ClampedFloor, row.Qty, row.WeakEvidence);
     }
 
     private void ReportBait(BaitNotice bait)
@@ -1186,11 +1198,16 @@ public sealed unsafe partial class Executor : IDisposable
             LowestCompetitor = a.LowestCompetitor,
             NewPrice = newPrice,
             Applied = applied,
+            WeakEvidence = a.WeakEvidence,
             Reason = reason,
             ClampedFloor = reason == RepriceReason.Held ? 0 : a.ClampedFloor,
             ErrorDetail = errorDetail,
             Undercutters = a.Undercutters,
         };
+        var quote = a.Quote ?? new RepriceDecision(newPrice, applied, reason, a.LowestCompetitor)
+            { MatchedPrice = a.MatchedPrice, Rule = a.MatchedPrice ? "reviewed_price" : "manual" };
+        Plugin.Instance.RecordQuote("reprice_result", a.ItemId, a.IsHQ, a.Quantity, a.OldPrice,
+            WriteFloor(a), quote, a.RetainerKey, a.ListingIndex, applied ? "confirmed" : RepriceRules.ReasonCode(reason));
         AppendHistory(row);
         return row;
     }
@@ -1291,7 +1308,7 @@ public sealed unsafe partial class Executor : IDisposable
                     if (action.OldPrice == 0) action.OldPrice = livePrice;
 
                     // Settings can change after planning, while other slots are being processed.
-                    if (Mode == ExecutionMode.FullCycle && action.ClampedFloor > 0 && !action.MatchedPrice
+                    if (Mode == ExecutionMode.FullCycle && action.ClampedFloor > 0 && !action.Supported && !action.MatchedPrice
                         && RepriceRules.LimitExceeded(livePrice, action.UnitPrice, 0, configuration.MaxRaisePercent) == RepriceReason.MaxRaise)
                     {
                         RepricesSkipped++;
@@ -1386,7 +1403,7 @@ public sealed unsafe partial class Executor : IDisposable
         var slot = market->GetInventorySlot(action.ListingIndex);
         if (slot == null || slot->ItemId != action.ItemId) return false;
         var isHq = (slot->Flags & InventoryItem.ItemFlags.HighQuality) != 0;
-        if (isHq != action.IsHQ) return false;
+        if (isHq != action.IsHQ || slot->Quantity != action.Quantity) return false;
         price = (long)im->GetRetainerMarketPrice((short)action.ListingIndex);
         return true;
     }
@@ -1408,14 +1425,12 @@ public sealed unsafe partial class Executor : IDisposable
             return;
         }
 
-        if (action.MatchedBait) baitMatches.Consume(action.ItemId, action.IsHQ);
-        else if (Mode == ExecutionMode.FullCycle) PriceMatches.Consume(action.ItemId, action.IsHQ);
-        var detail = action.InflatedCurrent ? $" · {Strings.InflatedCurrentReprice}"
+        if (action.MatchedBait) baitMatches.Consume(action.ItemId, action.IsHQ, action.Quantity);
+        else if (Mode == ExecutionMode.FullCycle) PriceMatches.Consume(action.ItemId, action.IsHQ, action.Quantity);
+        var detail = action.WeakEvidence ? " · " + Strings.WeakEvidence : action.Reason == RepriceReason.RecentSales ? " · " + Strings.RecentSales
             : action.MatchedPrice ? " · matched" : action.BypassedMaxDrop ? " · matched bait" : "";
-        if (action.InflatedCurrent)
-            log.Information($"[Restocker] reprice confirmed (inflated_current): item={action.ItemId} hq={action.IsHQ} {action.OldPrice:N0} -> {price:N0}");
         ChatEvents.Add(new(ChatCategory.Prices, detail, action.ItemId, action.IsHQ, CurrentJob.RetainerName,
-            action.OldPrice, price));
+            action.OldPrice, price, Match: action.WeakEvidence, Floor: action.ClampedFloor, Quantity: action.Quantity));
 
         if (configuration.Snapshots.TryGetValue(action.RetainerKey, out var snapshot)
             && snapshot.TryUpdateListingPrice(action.ListingIndex, action.ItemId, action.IsHQ, price))
@@ -1731,11 +1746,21 @@ public sealed unsafe partial class Executor : IDisposable
                 if (item == null || item->ItemId != action.ItemId || item->Quantity < quantity
                     || ((item->Flags & InventoryItem.ItemFlags.HighQuality) != 0) != action.IsHQ) continue;
 
-                var price = (uint)action.UnitPrice;
+
                 var srcQtyBefore = item->Quantity;
                 if (listingRetried && (pendingSourceContainer != t || pendingSourceSlot != i
                     || pendingSourceQuantity != srcQtyBefore)) continue;
+                if (action.Quantity != quantity && action.ResolveRestockPrice)
+                {
+                    var live = restockScans.GetValueOrDefault((action.ItemId, action.IsHQ, action.Quantity));
+                    action.Quantity = quantity;
+                    var resized = ResolveRestockPrice(action, live);
+                    action.RestockPrice = resized;
+                    action.UnitPrice = resized.UnitPrice;
+                    if (!ValidWritePrice(action)) return false;
+                }
                 action.Quantity = quantity;
+                var price = (uint)action.UnitPrice;
                 pendingSourceContainer = t;
                 pendingSourceSlot = i;
                 pendingSourceQuantity = srcQtyBefore;
@@ -2630,12 +2655,14 @@ public sealed unsafe partial class Executor : IDisposable
         && !configuration.IsHeld(action.ItemId, action.IsHQ)
         && (action.ResolveRestockPrice || ValidWritePrice(action));
 
-    private bool ValidWritePrice(PlannedAction action)
-    {
-        var floor = action.Kind == PlannedActionKind.Reprice
+    private long WriteFloor(PlannedAction action) => action.Kind == PlannedActionKind.Reprice
             ? configuration.EffectiveFloorFor(action.ItemId, action.IsHQ, costLedger, action.RetainerKey,
                 ReadLiveListings().Where(l => l.ItemId == action.ItemId && l.IsHQ == action.IsHQ).Sum(l => (long)l.Quantity)).Price
             : AutoRestockFloor(action.ItemId, action.IsHQ);
+
+    private bool ValidWritePrice(PlannedAction action)
+    {
+        var floor = WriteFloor(action);
         return action.ClickReviewedFloor is bool reviewed
             ? MatchClickPlanner.AllowsPrice(action.OldPrice, action.UnitPrice, floor, reviewed, configuration.MaxRaisePercent)
             : RestockPricing.IsValidPrice(action.UnitPrice, floor);

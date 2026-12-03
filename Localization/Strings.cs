@@ -90,9 +90,15 @@ public static class Strings
     public static string AutoRestockSetting => T("Auto-restock tracked stock during Full/Auto cycles and AutoRetainer visits", "全巡回・自動巡回・AutoRetainer訪問で管理中の在庫を補充", "Erfasste Bestände bei Voll-/Auto-Zyklen und AutoRetainer-Besuchen auffüllen", "Réapprovisionner les stocks suivis pendant les cycles complets/auto et les visites AutoRetainer", "完整／自动循环及 AutoRetainer 访问时自动补充追踪的库存", "전체/자동 주기 및 AutoRetainer 방문 중 추적 중인 재고 자동 보충");
     public static string AutoRestockVisitHint => T("AutoRetainer visits restock only the active retainer. Stored listings from the others count toward the target. Every retainer needs a snapshot.", "AutoRetainer訪問では他のリテイナーの保存済み出品を数え、訪問中のリテイナーだけを補充します。全員の記録が必要です。", "Bei AutoRetainer-Besuchen wird nur der aktive Gehilfe aufgefüllt. Gespeicherte Angebote aller anderen Gehilfen zählen zum Zielbestand. Für jeden Gehilfen muss ein Stand vorliegen.", "Lors des visites AutoRetainer, seul le servant actif est réapprovisionné. Les offres enregistrées des autres servants sont comptées. Chaque servant doit avoir un relevé.", "AutoRetainer 访问时只为当前雇员补货，并计入其他雇员已保存的挂单。每名雇员都需要有快照。", "AutoRetainer 방문 시 현재 집사만 보충하며 다른 집사의 저장된 판매 목록도 집계합니다. 모든 집사의 기록이 필요합니다.");
     public static string TopUpPartialStacks => T("Top up partial stacks on Restock", "補充時に出品中の端数スタックを補充", "Teilweise gefüllte Stapel beim Auffüllen ergänzen", "Compléter les piles partielles lors du réassort", "补货时补齐未满的挂单", "재고 보충 시 미완성 묶음 채우기");
-    public static string TopUpPlan => T("Top up {0} {1:N0} → {2:N0} @ {3:N0} on {4}", "{4}：{0} を {1:N0} → {2:N0} 個に補充（単価 {3:N0}）", "{0} bei {4} von {1:N0} auf {2:N0} zu {3:N0} auffüllen", "Compléter {0} de {1:N0} à {2:N0} à {3:N0} chez {4}", "在 {4} 补齐 {0}：{1:N0} → {2:N0}，单价 {3:N0}", "{4}의 {0} {1:N0} → {2:N0}개 보충 (개당 {3:N0})");
+    public static string TopUpPlan => T("Top up {0} from {1:N0} to {2:N0} on {3}. Price the new lot before withdrawal.",
+        "{3} の {0} を {1:N0} から {2:N0} 個に補充します。回収前に新しい数量で価格を決めます。",
+        "{0} bei {3} von {1:N0} auf {2:N0} auffüllen. Der Preis wird vor der Entnahme ermittelt.",
+        "Compléter {0} de {1:N0} à {2:N0} chez {3}. Le nouveau lot est tarifé avant le retrait.",
+        "在 {3} 将 {0} 从 {1:N0} 补到 {2:N0}。取回前按新数量定价。", "{3}의 {0}을(를) {1:N0}개에서 {2:N0}개로 보충합니다. 회수 전에 새 수량으로 가격을 정합니다.");
     public static string TopUpCount => T("Stack top-ups: {0:N0}", "端数スタックの補充：{0:N0}", "Stapel ergänzen: {0:N0}", "Piles à compléter : {0:N0}", "补齐挂单：{0:N0}", "묶음 채우기: {0:N0}");
-    public static string TopUpRestockHint => T("Top up existing stacks at their current price, then add listings up to {0:N0} units.", "既存の出品を現在の単価で補充し、その後 {0:N0} 個まで新規出品します。", "Vorhandene Stapel zum bisherigen Preis auffüllen, dann bis zu {0:N0} Stück anbieten.", "Complète les piles au prix actuel, puis ajoute des offres jusqu’à {0:N0} unités.", "按当前单价补齐已有挂单，然后添加新挂单，直至 {0:N0} 件。", "기존 묶음을 현재 가격으로 채운 뒤 {0:N0}개까지 새로 등록합니다.");
+    public static string TopUpRestockHint => T("Price the enlarged stacks, then add listings up to {0:N0} units.",
+        "補充後の数量で価格を決め、合計 {0:N0} 個まで出品します。", "Vergrößerte Stapel neu bepreisen, dann bis zu {0:N0} Stück anbieten.",
+        "Tarife les piles complétées puis ajoute des offres jusqu’à {0:N0} unités.", "按补齐后的数量定价，再上架至 {0:N0} 件。", "보충된 묶음의 가격을 정한 뒤 {0:N0}개까지 등록합니다.");
     public static string TopUpSkipped => T("Skipped topping up {0} on {1}. The listing or available inventory changed.", "{1} の {0} の補充をスキップしました。出品または在庫が変わりました。", "Auffüllen von {0} bei {1} übersprungen. Angebot oder Inventar hat sich geändert.", "Complément de {0} chez {1} ignoré. L’offre ou le stock a changé.", "已跳过在 {1} 补齐 {0}。挂单或可用库存已变化。", "{1}의 {0} 보충을 건너뛰었습니다. 매물 또는 보유 재고가 변경되었습니다.");
     public static string TopUpStillListed => T("Top-up skipped for {0}. All {2:N0} units are still listed on {1}.", "{0} の補充をスキップしました。{2:N0} 個は引き続き {1} が出品中です。", "Auffüllen von {0} übersprungen. Alle {2:N0} Stück sind weiterhin bei {1} im Angebot.", "Complément de {0} ignoré. Les {2:N0} unités sont toujours en vente chez {1}.", "已跳过补齐 {0}。全部 {2:N0} 件仍由 {1} 上架。", "{0} 보충을 건너뛰었습니다. {2:N0}개 모두 {1}에게 등록되어 있습니다.");
     public static string TopUpUnconfirmed => T("Top-up for {0} on {1} was not confirmed. Matching units now in your bags: {2:N0}; in the retainer’s inventory: {3}. Check market slot {4} before retrying.", "{1} の {0} の補充を確認できませんでした。現在の所持品：{2:N0} 個、リテイナーの所持品：{3}。再試行前に出品スロット {4} を確認してください。", "Auffüllen von {0} bei {1} nicht bestätigt. Passende Stücke in deinen Taschen: {2:N0}; im Gehilfeninventar: {3}. Vor einem erneuten Versuch Marktfach {4} prüfen.", "Le complément de {0} chez {1} reste à confirmer. Unités correspondantes dans vos sacs : {2:N0} ; dans l’inventaire du servant : {3}. Vérifiez l’emplacement de vente {4} avant de réessayer.", "无法确认在 {1} 补齐 {0}。当前背包中有 {2:N0} 件同类物品，雇员背包中有 {3} 件。请检查挂单栏位 {4} 后重试。", "{1}의 {0} 보충을 확인하지 못했습니다. 가방에 동일 품목 {2:N0}개, 집사 보관함에 {3}개가 있습니다. 재시도 전에 판매 칸 {4}을 확인하세요.");
@@ -134,33 +140,22 @@ public static class Strings
     public static string AutoRestockIncompleteSnapshots => T("Skipped auto-restock because some retainer listings could not be read.", "一部のリテイナーの出品を読み取れなかったため、自動補充をスキップしました。", "Auto-Auffüllen übersprungen, da Gehilfenangebote nicht gelesen werden konnten.", "Réapprovisionnement auto ignoré car certaines offres des servants étaient illisibles.", "无法读取部分雇员的挂单，已跳过自动补货。", "일부 집사의 판매 목록을 읽을 수 없어 자동 보충을 건너뛰었습니다.");
     public static string LowStockListing => T("{0}: listing {1:N0} unit(s) in {2:N0} listing(s) at {3:N0}", "{0} を {1:N0} 個、{2:N0} 件で出品（単価 {3:N0}）", "{0}: {1:N0} Stück in {2:N0} Angeboten zu {3:N0}", "{0} : {1:N0} unités en {2:N0} offres à {3:N0}", "{0}：{1:N0} 件分为 {2:N0} 单上架，单价 {3:N0}", "{0}: {1:N0}개를 {2:N0}건으로 등록, 개당 {3:N0}");
 
-    internal static string InflatedCurrentReprice => T("Max drop measured from recent sales because the listing price was inflated.",
-        "出品価格が高騰していたため、値下げ上限は最近の取引価格を基準にしました。",
-        "Das Senkungslimit basiert wegen des überhöhten Angebotspreises auf jüngsten Verkäufen.",
-        "La limite de baisse se base sur les ventes récentes, car le prix de l’offre était trop élevé.",
-        "挂单价格偏高，最大跌幅按近期成交价计算。", "매물 가격이 과도하게 높아 최근 판매가를 기준으로 최대 인하폭을 계산했습니다.");
+    internal static string RecentSales => T("recent sales", "最近の取引", "jüngste Verkäufe", "ventes récentes", "近期成交", "최근 거래");
+    internal static string WeakEvidence => T("priced with weak evidence", "限られた根拠で価格を設定", "anhand schwacher Daten bepreist",
+        "prix fondé sur peu de données", "定价依据较弱", "제한적인 근거로 가격 책정");
 
-    internal static string AutoRestockPriceLabel(RestockPrice price)
-        => price.Kind == AutoRestockPriceKind.ReferenceCap && price.CappedQuote is { } quote
-            ? string.Format(T("Market price {0:N0} is far above recent sales around {1:N0}. Priced from recent sales.",
-                "相場 {0:N0} は最近の取引価格（約 {1:N0}）を大きく上回るため、最近の取引を基準にしました。",
-                "Der Marktpreis {0:N0} liegt deutlich über jüngsten Verkäufen um {1:N0}. Preis auf Basis jüngster Verkäufe.",
-                "Le prix du marché de {0:N0} dépasse largement les ventes récentes autour de {1:N0}. Prix basé sur les ventes récentes.",
-                "市场价 {0:N0} 远高于近期成交价（约 {1:N0}）。已按近期成交价定价。",
-                "시장가 {0:N0}은(는) 최근 판매가 약 {1:N0}보다 훨씬 높습니다. 최근 판매가를 기준으로 책정했습니다."), quote.Market, quote.Reference)
-            : AutoRestockPriceLabel(price.Kind, price.CacheAge);
+    internal static string AutoRestockPriceLabel(RestockPrice price) => AutoRestockPriceLabel(price.Kind, price.CacheAge);
 
     internal static string AutoRestockPriceLabel(AutoRestockPriceKind kind, System.TimeSpan age = default) => kind switch
     {
-        AutoRestockPriceKind.Listing => T("current listing", "現在の出品", "aktuelles Angebot", "offre actuelle", "当前挂单", "현재 매물"),
         AutoRestockPriceKind.LiveMarket => T("live market", "最新相場", "Live-Markt", "marché en direct", "实时市场", "실시간 시세"),
         AutoRestockPriceKind.Cache => age.TotalHours >= 1
             ? string.Format(T("cache {0}h old", "{0} 時間前のキャッシュ", "Cache ({0} Std. alt)", "cache de {0} h", "{0} 小时前的缓存", "{0}시간 전 캐시"), (int)age.TotalHours)
             : string.Format(T("cache {0}m old", "{0} 分前のキャッシュ", "Cache ({0} Min. alt)", "cache de {0} min", "{0} 分钟前的缓存", "{0}분 전 캐시"), (int)age.TotalMinutes),
-        AutoRestockPriceKind.LastSale => T("last sale", "前回の販売", "letzter Verkauf", "dernière vente", "最近成交", "최근 판매"),
-        AutoRestockPriceKind.ReferenceCap => T("recent sale price", "最近の取引価格", "jüngster Verkaufspreis", "prix de vente récent", "近期成交价", "최근 판매가"),
+        AutoRestockPriceKind.RecentSales => RecentSales,
+        AutoRestockPriceKind.WeakEvidence => WeakEvidence,
+        AutoRestockPriceKind.Held => PriceDecisionLabel(new(0, false, RepriceReason.Held, 0)),
         AutoRestockPriceKind.Manual => RunManualPrice,
-        AutoRestockPriceKind.UnknownListingPrice => T("current listing price unavailable", "現在の出品価格が不明", "aktueller Angebotspreis unbekannt", "prix de l’offre actuelle inconnu", "无法读取当前挂单价格", "현재 매물 가격을 알 수 없음"),
         AutoRestockPriceKind.NoMarketOrSale => T("no eligible market price or recorded sale price", "対象の相場や販売価格の記録なし", "kein passender Markt- oder Verkaufspreis", "aucun prix de marché ou de vente applicable", "没有适用的行情或成交价", "적용 가능한 시세 또는 판매가 없음"),
         _ => T("price or floor outside the supported range", "価格または最低価格が範囲外", "Preis oder Mindestpreis außerhalb des gültigen Bereichs", "prix ou plancher hors limites", "价格或底价超出范围", "가격 또는 최저가가 허용 범위를 벗어남"),
     };
@@ -190,9 +185,16 @@ public static class Strings
     internal static string StockNoInventory => T("no listable units in retainer inventories, bags or saddlebags", "リテイナー、所持品、チョコボかばんに出品可能な在庫なし", "kein verkaufbarer Bestand bei Gehilfen, in Taschen oder Satteltaschen", "aucun stock vendable chez les servants, dans les sacs ou les sacoches", "雇员背包、角色背包和鞍囊中均无可上架库存", "집사 보관함, 가방, 안장에 판매 가능한 수량 없음");
     internal static string StockNothingToList => T("{0}: nothing to list ({1})", "{0}：出品なし（{1}）", "{0}: nichts anzubieten ({1})", "{0} : rien à mettre en vente ({1})", "{0}：没有可上架物品（{1}）", "{0}: 등록할 수량 없음 ({1})");
     internal static string StockMarketPricing => T("Price at listing", "出品時に価格決定", "Preis beim Anbieten", "Prix à la mise en vente", "上架时定价", "등록 시 가격 결정");
-    internal static string StockAutomaticPricing => T("Uses a recent cached unit price or compares live prices at the bell. The last recorded sale is the fallback.", "新しいキャッシュの単価を使うか、呼び鈴で最新相場を確認します。取得できない場合は前回の販売価格を使います。", "Nutzt einen aktuellen Stückpreis aus dem Cache oder vergleicht Live-Preise an der Klingel. Als Ersatz dient der letzte erfasste Verkauf.", "Utilise un prix unitaire récent en cache ou compare les prix en direct à la sonnette. À défaut, utilise la dernière vente enregistrée.", "使用近期缓存单价或在传唤铃处比较实时价格。最后回退到最近一次记录的成交价。", "최근 캐시 단가를 사용하거나 초인종에서 실시간 가격을 비교합니다. 마지막으로 기록된 판매가를 대체값으로 사용합니다.");
-    internal static string StockUnitPriceHint => T("Unit price in gil. Defaults to your current listing or the market price, with the floor applied.", "ギルでの単価。既定値は現在の出品価格または相場に最低価格を適用したものです。", "Stückpreis in Gil. Standard ist der aktuelle Angebotspreis oder Marktpreis mit Mindestpreis.", "Prix unitaire en gils. Par défaut, utilise votre annonce actuelle ou le prix du marché en appliquant le plancher.", "以金币计的单价。默认采用当前挂单价或市场价，并应用最低价。", "길 단위의 개당 가격입니다. 기본값은 현재 매물가 또는 시장가에 최저가를 적용한 값입니다.");
-    internal static string StockMarketPriceHint => T("Market unit price minus {0:N0} gil, subject to the floor. Scanned {1:N0} min ago.", "相場の単価から {0:N0} ギルを引いた価格（最低価格を適用）。{1:N0} 分前に取得。", "Marktpreis je Stück minus {0:N0} Gil, mit Mindestpreis. Vor {1:N0} Min. abgefragt.", "Prix unitaire du marché moins {0:N0} gils, avec application du plancher. Relevé il y a {1:N0} min.", "市场单价减去 {0:N0} 金币，并应用最低价。扫描于 {1:N0} 分钟前。", "시장 단가에서 {0:N0}길을 빼고 최저가를 적용합니다. {1:N0}분 전에 조회했습니다.");
+    internal static string StockAutomaticPricing => T("Compares competing lots with recent sales. Waits if neither supplies a price.",
+        "競合する数量の出品と最近の取引を比較し、価格を決められない場合は待機します。",
+        "Vergleicht konkurrierende Stapel mit jüngsten Verkäufen und wartet bei fehlender Preisgrundlage.",
+        "Compare les lots concurrents aux ventes récentes et attend en l’absence de prix.",
+        "比较同类批量的挂单与近期成交；没有定价依据时等待。", "경쟁 묶음과 최근 거래를 비교하며 가격 근거가 없으면 대기합니다.");
+    internal static string StockUnitPriceHint => T("Unit price in gil, including the configured floor.", "設定した最低価格を適用したギル単価。",
+        "Stückpreis in Gil einschließlich Mindestpreis.", "Prix unitaire en gils avec application du plancher.",
+        "以金币计的单价，已应用最低价。", "설정한 최저가를 적용한 개당 길 가격입니다.");
+    internal static string StockMarketPriceHint => T("Quote for {0:N0} units · {1}", "{0:N0} 個の見積価格 · {1}",
+        "Preis für {0:N0} Stück · {1}", "Prix pour {0:N0} unités · {1}", "{0:N0} 件的建议价 · {1}", "{0:N0}개 기준 가격 · {1}");
     internal static string StockMarketCheckHint => T("Use List & price to compare prices for an item with no current listing.", "出品中のないアイテムの相場は「出品・価格設定」で確認できます。", "Für Artikel ohne aktuelles Angebot über „Anbieten“ Preise vergleichen.", "Utilisez « Mettre en vente » pour comparer les prix d’un objet sans annonce active.", "对于当前没有挂单的物品，请使用“上架并定价”比较价格。", "현재 매물이 없는 아이템의 가격은 ‘등록 및 가격 설정’에서 비교합니다.");
     internal static string StockOnlyLow => T("Only low", "在庫不足のみ", "Nur niedriger Bestand", "Stock bas uniquement", "仅低库存", "재고 부족만");
     internal static string StockProvisional => T("Includes listings whose removal has yet to be confirmed.", "消失が未確認の出品を含みます。", "Enthält Angebote, deren Entfernung noch nicht bestätigt ist.", "Inclut les annonces dont le retrait reste à confirmer.", "包含尚未确认已移除的挂单。", "제거가 아직 확인되지 않은 매물을 포함합니다.");
@@ -343,6 +345,8 @@ public static class Strings
 
     internal static string PriceDecisionLabel(RepriceDecision decision) => decision.Reason switch
     {
+        RepriceReason.RecentSales => RecentSales,
+        RepriceReason.WeakEvidence => WeakEvidence,
         RepriceReason.Held => "Held",
         RepriceReason.NoData => "Kept — no data (timeout)",
         RepriceReason.NoCompetitor => "Kept — no competitor",

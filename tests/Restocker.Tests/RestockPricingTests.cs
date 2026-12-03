@@ -10,44 +10,14 @@ public sealed class RestockPricingTests
 {
     private static readonly DateTime Now = new(2026, 11, 23, 12, 0, 0, DateTimeKind.Utc);
 
-    [Fact]
-    public void Majestic_polish_relists_near_recent_sales_when_the_board_is_inflated()
+    private static RestockPrice Resolve(MarketScan? live, (long Price, DateTime Stamp)? cached, int maxAge,
+        long floor, ListingRecord? own, bool match = true)
     {
-        var sales = Enumerable.Range(1, 5).Select(i => new MarketSale(50973, false, i, 59_985, Now.AddHours(-i)));
-        var reference = ReferencePrice.For(50973, false, sales, null, Now);
-        var price = RestockPricing.Resolve(150_000, null, Now, 6, 1, 0, () => null, reference);
-        Assert.Equal(59_985, price.UnitPrice);
-        Assert.Equal(AutoRestockPriceKind.ReferenceCap, price.Kind);
-        Assert.Equal((149_999L, 59_985L), price.CappedQuote);
-    }
-
-    [Theory]
-    [InlineData(62_000, 60_000L, 61_999)]
-    [InlineData(78_001, 60_000L, 78_000)]
-    [InlineData(150_000, null, 149_999)]
-    public void Preserves_market_price_within_the_ceiling_or_without_a_reference(long lowest, long? reference, long expected)
-    {
-        var price = RestockPricing.Resolve(lowest, null, Now, 6, 1, 0, () => null, reference);
-        Assert.Equal(new RestockPrice(expected, AutoRestockPriceKind.LiveMarket), price);
-    }
-
-    [Fact]
-    public void Capped_cached_quote_uses_the_configured_threshold_and_listing_floor()
-    {
-        var price = RestockPricing.Resolve(null, (62_000, Now.AddHours(-1)), Now, 6, 1, 60_500,
-            () => null, reference: 60_000, maxRaisePercent: 2);
-
-        Assert.Equal(60_500, price.UnitPrice);
-        Assert.Equal(AutoRestockPriceKind.ReferenceCap, price.Kind);
-        Assert.Equal((61_999L, 60_000L), price.CappedQuote);
-        Assert.Equal(TimeSpan.FromHours(1), price.CacheAge);
-    }
-
-    [Fact]
-    public void Applies_floor_to_lowest_positive_current_listing()
-    {
-        ListingEntry[] listings = [new() { UnitPrice = 0 }, new() { UnitPrice = 500 }, new() { UnitPrice = 650 }];
-        Assert.Equal(new RestockPrice(550, AutoRestockPriceKind.Listing), RestockPricing.FromListings(listings, 550));
+        if (own != null) own.SaleTimeUtc = Now.AddDays(-1);
+        var sales = SalesSignal.Calculate(0, false, 1, [], own == null ? [] : [own], Now);
+        var price = RestockPricing.Resolve(1, live, cached is { } c ? (new MarketScan([new(c.Price, "cached", 1)], []), c.Stamp) : null,
+            Now, maxAge, false, match, floor, new(), sales);
+        return price;
     }
 
     [Theory]
@@ -56,18 +26,18 @@ public sealed class RestockPricingTests
     [InlineData(false, 0, 499)]
     public void Live_market_beats_cache_and_last_sale_with_quality_bait_filter_undercut_and_floor(bool matchQuality, int floor, int expected)
     {
-        var scan = new MarketScan([new(10, "Bait", 1), new(770, "NQ", 48)], [new(500, "HQ", 1)]);
-        var price = RestockPricing.Resolve(scan.Lowest(false, matchQuality), (650, Now.AddHours(-2)), Now, 6, 1, floor,
-            () => new ListingRecord { SoldGrossGil = 39_534, Quantity = 66 });
+        var scan = new MarketScan([new(10, "Bait", 1), new(770, "NQ", 1)], [new(500, "HQ", 1)]);
+        var price = Resolve(scan, (650, Now.AddHours(-2)), 6, floor,
+            new ListingRecord { SoldGrossGil = 39_534, Quantity = 66 }, matchQuality);
 
-        Assert.Equal(new RestockPrice(expected, AutoRestockPriceKind.LiveMarket), price);
+        Assert.Equal(new RestockPrice(expected, AutoRestockPriceKind.LiveMarket), price with { Decision = default });
     }
 
     [Fact]
     public void Failed_lookup_uses_fresh_cache_and_reports_its_age()
     {
-        var price = RestockPricing.Resolve(null, (770, Now.AddHours(-2)), Now, 6, 1, 0, () => null);
-        Assert.Equal(new RestockPrice(769, AutoRestockPriceKind.Cache, TimeSpan.FromHours(2)), price);
+        var price = Resolve(null, (770, Now.AddHours(-2)), 6, 0, null);
+        Assert.Equal(new RestockPrice(769, AutoRestockPriceKind.Cache, TimeSpan.FromHours(2)), price with { Decision = default });
     }
 
     [Theory]
@@ -78,22 +48,22 @@ public sealed class RestockPricingTests
     [InlineData(1, 6, 0)]
     public void Failed_lookup_uses_last_sale_when_cached_price_is_unusable(int age, int maxAge, int cachedLowest)
     {
-        var price = RestockPricing.Resolve(null, (cachedLowest, Now.AddHours(-age)), Now, maxAge, 1, 0,
-            () => new ListingRecord { SoldGrossGil = 39_534, Quantity = 66 });
-        Assert.Equal(new RestockPrice(599, AutoRestockPriceKind.LastSale), price);
+        var price = Resolve(null, (cachedLowest, Now.AddHours(-age)), maxAge, 0,
+            new ListingRecord { SoldGrossGil = 39_534, Quantity = 66 });
+        Assert.Equal(new RestockPrice(599, AutoRestockPriceKind.WeakEvidence), price with { Decision = default });
     }
 
     [Fact]
     public void Confirmed_empty_board_bypasses_a_fresh_cache_and_applies_floor_to_sale()
     {
         var cache = (770L, Now.AddHours(-2));
-        var price = RestockPricing.Resolve(0, cache, Now, 6, 1, 600,
-            () => new ListingRecord { SoldGrossGil = 39_534, Quantity = 66 });
-        Assert.Equal(new RestockPrice(600, AutoRestockPriceKind.LastSale), price);
+        var price = Resolve(new([], []), cache, 6, 600,
+            new ListingRecord { SoldGrossGil = 39_534, Quantity = 66 });
+        Assert.Equal(new RestockPrice(600, AutoRestockPriceKind.WeakEvidence), price with { Decision = default });
         Assert.Equal(new RestockPrice(0, AutoRestockPriceKind.NoMarketOrSale),
-            RestockPricing.Resolve(0, cache, Now, 6, 1, 600, () => null));
+            Resolve(new([], []), cache, 6, 600, null) with { Decision = default });
         Assert.Equal(new RestockPrice(0, AutoRestockPriceKind.NoMarketOrSale),
-            RestockPricing.Resolve(null, null, Now, 6, 1, 600, () => null));
+            Resolve(null, null, 6, 600, null) with { Decision = default });
     }
 
     [Theory]
@@ -102,17 +72,17 @@ public sealed class RestockPricingTests
     [InlineData(1000, 2345, 1234)]
     public void Accepts_legacy_asking_price_and_net_only_sale_history(int lastPrice, int netGil, int expected)
     {
-        var price = RestockPricing.Resolve(null, null, Now, 6, 1, 0,
-            () => new ListingRecord { LastPrice = lastPrice, SoldTotalGil = netGil, Quantity = 2 });
-        Assert.Equal(new RestockPrice(expected, AutoRestockPriceKind.LastSale), price);
+        var price = Resolve(null, null, 6, 0,
+            new ListingRecord { LastPrice = lastPrice, SoldTotalGil = netGil, Quantity = 2 });
+        Assert.Equal(new RestockPrice(expected, AutoRestockPriceKind.WeakEvidence), price with { Decision = default });
     }
 
     [Fact]
     public void Skips_a_net_sale_that_cannot_represent_a_whole_gil_unit_price()
     {
-        var price = RestockPricing.Resolve(null, null, Now, 6, 1, 0,
-            () => new ListingRecord { SoldTotalGil = 101, Quantity = 3 });
-        Assert.Equal(new RestockPrice(0, AutoRestockPriceKind.NoMarketOrSale), price);
+        var price = Resolve(null, null, 6, 0,
+            new ListingRecord { SoldTotalGil = 101, Quantity = 3 });
+        Assert.Equal(new RestockPrice(0, AutoRestockPriceKind.NoMarketOrSale), price with { Decision = default });
     }
 
     [Fact]
@@ -129,8 +99,8 @@ public sealed class RestockPricingTests
             ["3.C"] = new() { CharacterContentId = 3, WorldId = 8 },
         };
 
-        Assert.Same(sameWorld, RestockPricing.LastSale(tracker, 5121, false, 1, 7, snapshots));
-        Assert.Same(own, RestockPricing.LastSale(tracker, 5121, false, 1, 0, snapshots));
+        Assert.Same(sameWorld, RestockPricing.OwnSales(tracker, 5121, false, 1, 7, snapshots).First());
+        Assert.Same(own, RestockPricing.OwnSales(tracker, 5121, false, 1, 0, snapshots).First());
 
         static ListingRecord Sale(string retainer, DateTime when, bool hq = false) => new()
         {
@@ -153,8 +123,8 @@ public sealed class RestockPricingTests
     [InlineData(0)]   // history only
     public void Last_sale_recovers_a_stack_price_whose_tax_is_not_a_whole_gil(long lastPrice)
     {
-        var price = RestockPricing.Resolve(0, null, DateTime.UtcNow, 6, 1, 0,
-            () => new ListingRecord { LastPrice = lastPrice, SoldTotalGil = 32_730, Quantity = 99 });
-        Assert.Equal(new RestockPrice(348, AutoRestockPriceKind.LastSale), price);
+        var price = Resolve(new([], []), null, 6, 0,
+            new ListingRecord { LastPrice = lastPrice, SoldTotalGil = 32_730, Quantity = 99 });
+        Assert.Equal(new RestockPrice(348, AutoRestockPriceKind.WeakEvidence), price with { Decision = default });
     }
 }

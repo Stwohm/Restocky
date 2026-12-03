@@ -168,7 +168,7 @@ public sealed class SlotPlanTests
         Assert.Equal(19, layout.Destination(Item, false));
         Assert.Equal(-1, layout.Destination(Other, false));
         Assert.Equal(-1, layout.Destination(Item, true));
-        var match = MatchClickPlanner.Plan([a], Item, false, 5, true, false, 0, 0);
+        var match = MatchClickPlanner.Plan([a], Item, false, 5, true, false, 0, 0, a.Listings[15].Quantity);
         Assert.Equal(PlannedActionKind.Reprice, Assert.Single(match.Actions).Kind);
         Assert.Equal(15, match.Actions[0].ListingIndex);
     }
@@ -320,7 +320,7 @@ public sealed class SlotPlanTests
             Assert.Equal(a.Key, action.RetainerKey);
             Assert.Equal(99 - keep, action.Quantity);
             Assert.True(action.FullPlannedLot);
-            Assert.True(action.UnitPrice >= 130);
+            Assert.True(action.ResolveRestockPrice);
         });
     }
 

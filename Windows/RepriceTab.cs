@@ -204,8 +204,8 @@ public sealed class RepriceTab
         var result = new List<PlannedAction>();
         foreach (var p in pendingPlans)
         {
-            var (guard, dropReference) = Plugin.Instance.CheckRepriceLimits(p.RetainerKey, p.ItemId, p.IsHQ, p.OldPrice, p.NewPrice);
-            var inflatedCurrent = guard == null && dropReference.HasValue;
+            var quote = Plugin.Instance.ListingScans.GetDecision(p.RetainerKey, p.ListingIndex, p.ItemId, p.IsHQ)?.Decision;
+            var quoted = quote?.NewPrice == p.NewPrice && quote.Value.Quantity == p.Quantity;
             result.Add(new PlannedAction
             {
                 Kind = PlannedActionKind.Reprice,
@@ -216,9 +216,10 @@ public sealed class RepriceTab
                 UnitPrice = p.NewPrice,
                 ListingIndex = p.ListingIndex,
                 OldPrice = p.OldPrice,
-                Reason = p.ClampedToFloor ? RepriceReason.Floor : RepriceReason.Manual,
-                BypassedMaxDrop = inflatedCurrent,
-                InflatedCurrent = inflatedCurrent,
+                Reason = quoted ? quote!.Value.Reason : p.ClampedToFloor ? RepriceReason.Floor : RepriceReason.Manual,
+                Quote = quoted ? quote : null,
+                Supported = quoted && quote!.Value.Supported,
+                WeakEvidence = quoted && quote!.Value.Weak,
             });
         }
         return result;
@@ -343,7 +344,7 @@ public sealed class RepriceTab
     /// that slot after the listings changed.
     /// </summary>
     private static string EditKey(string snapKey, ListingEntry l)
-        => $"{snapKey}#{l.ListingIndex}#{l.ItemId}{(l.IsHQ ? "h" : "n")}";
+        => $"{snapKey}#{l.ListingIndex}#{l.ItemId}{(l.IsHQ ? "h" : "n")}#{l.Quantity}";
 
     /// <summary>fetch 完了後に editedPrice に「最安値 + offset」を入れる。プランには勝手に積まない。</summary>
     private void ApplyMatchLowestForRetainer(RetainerSnapshot capturedSnap, int undercut, bool respectHold = false, uint? correctedItem = null)
@@ -372,17 +373,24 @@ public sealed class RepriceTab
                 || !prefilledPrices.TryGetValue(editKey, out var previous)
                 || editedPrice.GetValueOrDefault(editKey).Price != previous)) continue;
             var matchQuality = configuration.MatchQuality.For(listing.ItemId, listing.IsHQ);
-            var held = respectHold && configuration.IsHeld(listing.ItemId, listing.IsHQ);
+            var held = configuration.IsHeld(listing.ItemId, listing.IsHQ);
             var timedOut = executor.MarketFetchTimedOut(listing.ItemId);
-            var freshData = !timedOut && marketCache.HasDataSince(listing.ItemId, since);
+            var world = Plugin.Instance.MarketWatcher.HomeWorldId;
+            var sameWorld = world != 0 && (snap.WorldId == 0 || snap.WorldId == world);
+            var scan = sameWorld ? marketCache.CachedScan(world, listing.ItemId) : null;
+            var freshData = scan.HasValue && (timedOut
+                ? scan.Value.UpdatedUtc <= now && now - scan.Value.UpdatedUtc < TimeSpan.FromHours(configuration.AutoRestockMaxScanAgeHours)
+                : marketCache.HasDataSince(listing.ItemId, since) && scan.Value.UpdatedUtc >= since);
             var floor = configuration.EffectiveFloorFor(listing.ItemId, listing.IsHQ, costLedger);
-            var offers = !held && freshData ? marketCache.GetOffers(listing.ItemId, listing.IsHQ, matchQuality) : [];
-            var decision = held || !freshData
-                ? new RepriceDecision(listing.UnitPrice, false, held ? RepriceReason.Held : timedOut ? RepriceReason.NoData : RepriceReason.Error, 0)
-                : RepriceRules.Decide(listing.UnitPrice, offers.Select(o => o.Price).ToArray(), floor.Price, settings,
-                    referencePrice: Plugin.Instance.ReferencePriceFor(listing.ItemId, listing.IsHQ, now, snap.Key));
+            var offers = !held && freshData ? scan!.Value.Scan.Competitors(listing.IsHQ, matchQuality) : [];
+            var decision = RepriceRules.Quote(listing.Quantity, listing.UnitPrice, offers, floor.Price, settings,
+                sameWorld && !held ? Plugin.Instance.SalesFor(listing.ItemId, listing.IsHQ, listing.Quantity, now) : SalesSignal.Empty,
+                held: held) with { Observation = freshData ? scan?.Scan.Observation : null };
+            if (!freshData && decision.Reason == RepriceReason.NoCompetitor)
+                decision = decision with { Reason = timedOut ? RepriceReason.NoData : RepriceReason.Error };
+            Plugin.Instance.RecordQuote("prefill", listing.ItemId, listing.IsHQ, listing.Quantity, listing.UnitPrice, floor.Price, decision, snap.Key, listing.ListingIndex);
             var lowest = decision.LowestCompetitor;
-            var dropped = BaitFinder.Dropped(offers, lowest);
+            var dropped = BaitFinder.Dropped(offers, decision.BaitBoundary);
             Plugin.Instance.ListingScans.RecordDecision(snap.Key, listing.ListingIndex, listing.ItemId, listing.IsHQ,
                 DateTime.UtcNow, decision.MarkForReview ? decision with { Apply = true } : decision, matchQuality, dropped);
 
@@ -410,7 +418,7 @@ public sealed class RepriceTab
                 Plugin.Log.Information($"  slot={listing.ListingIndex} item={listing.ItemId} hq={listing.IsHQ} name='{name}' HELD (left at {listing.UnitPrice:N0})");
                 continue;
             }
-            if (!freshData)
+            if (!freshData && decision.Reason is RepriceReason.NoData or RepriceReason.Error)
             {
                 if (timedOut)
                 {
@@ -427,14 +435,14 @@ public sealed class RepriceTab
             var competitor = MarketOfferFormat.RepriceCompetitor(offers, matchQuality, lowest);
             if (dropped.Count > 0 && !configuration.IsHeld(listing.ItemId, listing.IsHQ))
             {
-                baitPrices[baitKey] = dropped[0].Price;
-                var notice = new BaitNotice(listing.ItemId, listing.IsHQ, snap.RetainerName, dropped, lowest);
+                var notice = new BaitNotice(listing.ItemId, listing.IsHQ, snap.RetainerName, dropped, lowest, listing.Quantity);
+                if (notice.MatchPrice > 0) baitPrices[baitKey] = notice.MatchPrice;
                 if (reportedBaits.Add(BaitFinder.Key(notice)))
                 {
                     executor.ChatEvents.Add(ChatSummary.Bait(notice));
                 }
             }
-            if (lowest <= 0)
+            if (decision.Reason == RepriceReason.NoCompetitor)
             {
                 var reason = matchQuality ? Strings.NoCompetitor(listing.IsHQ) : Strings.NoMarketCompetitor;
                 executor.PrefillSummary[editKey] = new(ChatCategory.Skipped, string.Format(Strings.KeptPrice, current, reason), listing.ItemId, listing.IsHQ, snap.RetainerName);
@@ -445,14 +453,17 @@ public sealed class RepriceTab
             }
             var newPrice = decision.NewPrice;
             prefilledPrices[editKey] = newPrice;
-            editedPrice[editKey] = (newPrice, floor.FromCost && decision.Reason == RepriceReason.Floor);
+            editedPrice[editKey] = (newPrice, floor.FromCost && decision.ClampedFloor > 0);
             if (decision.MarkForReview)
             {
                 executor.PrefillSummary[editKey] = executor.GuardEvent(listing.ItemId, listing.IsHQ, snap.RetainerName,
-                    current, newPrice, decision.Reason, decision.ClampedFloor);
+                    current, newPrice, decision.Reason, decision.ClampedFloor, listing.Quantity, decision.Weak);
                 if (!configuration.IsHeld(listing.ItemId, listing.IsHQ))
                     executor.GuardedPrices[guardKey] = newPrice;
             }
+            if (!decision.MarkForReview && decision.Weak)
+                executor.PrefillSummary[editKey] = new(ChatCategory.Prices, " · " + Strings.WeakEvidence, listing.ItemId, listing.IsHQ,
+                    snap.RetainerName, current, newPrice, Match: true, Floor: decision.ClampedFloor, Quantity: listing.Quantity);
             applied++;
             Plugin.Log.Information($"  slot={listing.ListingIndex} item={listing.ItemId} hq={listing.IsHQ} name='{name}' current={current:N0} {competitor} -> new={newPrice:N0}");
         }
@@ -503,13 +514,8 @@ public sealed class RepriceTab
         var previous = scans.GetDecision(plan.RetainerKey, plan.ListingIndex, plan.ItemId, plan.IsHQ);
         if (previous?.Decision.NewPrice != plan.NewPrice)
         {
-            var (guard, dropReference) = Plugin.Instance.CheckRepriceLimits(plan.RetainerKey, plan.ItemId, plan.IsHQ, plan.OldPrice, plan.NewPrice);
-            var inflatedCurrent = guard == null && dropReference.HasValue;
-            var decision = new RepriceDecision(plan.NewPrice, true, guard ?? RepriceReason.Manual, 0)
-            {
-                BypassedMaxDrop = inflatedCurrent,
-                InflatedCurrent = inflatedCurrent,
-            };
+            var guard = RepriceRules.LimitExceeded(plan.OldPrice, plan.NewPrice, configuration.MaxDropPercent, configuration.MaxRaisePercent);
+            var decision = new RepriceDecision(plan.NewPrice, true, guard ?? RepriceReason.Manual, 0);
             scans.RecordDecision(plan.RetainerKey, plan.ListingIndex, plan.ItemId, plan.IsHQ, DateTime.UtcNow,
                 decision, configuration.MatchQuality.For(plan.ItemId, plan.IsHQ), []);
         }
@@ -884,7 +890,9 @@ public sealed class RepriceTab
     {
         var current = listing.UnitPrice;
         var v = editedPrice.GetValueOrDefault(key).Price;
-        var (warning, dropReference) = Plugin.Instance.CheckRepriceLimits(retainerKey, listing.ItemId, listing.IsHQ, current, v);
+        var quote = Plugin.Instance.ListingScans.GetDecision(retainerKey, listing.ListingIndex, listing.ItemId, listing.IsHQ)?.Decision;
+        var warning = quote is { Supported: true } && quote.Value.Quantity == listing.Quantity && v == quote.Value.NewPrice ? null
+            : RepriceRules.LimitExceeded(current, v, configuration.MaxDropPercent, configuration.MaxRaisePercent);
         if (warning.HasValue) ImGui.PushStyleColor(ImGuiCol.Text, WarningColor(warning.Value));
         ImGui.SetNextItemWidth(-1);
         // Fork: InputScalar with null step refs crashes in Dalamud's binding; game prices fit in int.
@@ -903,9 +911,7 @@ public sealed class RepriceTab
         if (floor.Price > 0)
             ImGui.TextUnformatted(string.Format(floor.FromCost ? Strings.CostFloorTooltip : Strings.ManualFloorTooltip, floor.Price));
         if (warning.HasValue)
-            ImGui.TextUnformatted(Strings.PriceWarning(warning.Value, dropReference ?? current, v));
-        else if (dropReference.HasValue)
-            ImGui.TextUnformatted(Strings.InflatedCurrentReprice);
+            ImGui.TextUnformatted(Strings.PriceWarning(warning.Value, current, v));
         ImGui.EndTooltip();
     }
 
@@ -929,9 +935,11 @@ public sealed class RepriceTab
             if (ImGui.SmallButton($"{Strings.MatchBait}##bait-{key}"))
             {
                 var floor = configuration.EffectiveFloorFor(l.ItemId, l.IsHQ, costLedger);
-                var decision = RepriceRules.Decide(l.UnitPrice, [bait], floor.Price,
-                    configuration.ToRepriceSettings(undercutDelta), includeBait: true,
-                    referencePrice: Plugin.Instance.ReferencePriceFor(l.ItemId, l.IsHQ, DateTime.UtcNow, snap.Key));
+                var offers = marketCache.CachedScan(snap.WorldId, l.ItemId)?.Scan.Competitors(l.IsHQ, configuration.MatchQuality.For(l.ItemId, l.IsHQ)) ?? [];
+                var decision = RepriceRules.Quote(l.Quantity, l.UnitPrice, offers, floor.Price,
+                    configuration.ToRepriceSettings(undercutDelta), Plugin.Instance.SalesFor(l.ItemId, l.IsHQ, l.Quantity, DateTime.UtcNow), includeBait: true);
+                Plugin.Instance.RecordQuote("prefill_bait", l.ItemId, l.IsHQ, l.Quantity, l.UnitPrice, floor.Price, decision);
+                if (!decision.MatchedBait) return;
                 editedPrice[key] = (decision.NewPrice, floor.FromCost && decision.Reason == RepriceReason.Floor);
                 Plugin.Instance.ListingScans.RecordDecision(snap.Key, l.ListingIndex, l.ItemId, l.IsHQ, DateTime.UtcNow,
                     decision.MarkForReview ? decision with { Apply = true } : decision, configuration.MatchQuality.For(l.ItemId, l.IsHQ), []);

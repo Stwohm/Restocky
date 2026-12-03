@@ -30,7 +30,7 @@ public static class AutoRepricePlanner
     /// Competitor prices (ascending, own retainers excluded) fetched in THIS cycle for (item, hq),
     /// or null when no fresh data exists for it.
     /// </param>
-    public static Result Plan(
+    internal static Result Plan(
         string retainerKey,
         string retainerName,
         IReadOnlyList<LiveListing> listings,
@@ -40,63 +40,36 @@ public static class AutoRepricePlanner
         DateTime nowUtc,
         Func<uint, bool, bool>? isHeld = null,
         Action<LiveListing, RepriceDecision, IReadOnlyList<MarketOffer>, IReadOnlyList<MarketOffer>>? onDecision = null,
-        Func<uint, bool, bool>? includeBaitForPlan = null,
+        Func<uint, bool, int, bool>? includeBaitForPlan = null,
         Func<uint, bool>? marketTimedOut = null,
-        Func<uint, bool, long?>? reviewedPrice = null,
-        Func<uint, bool, bool>? reviewedFloor = null,
-        Func<uint, bool, long?>? referencePriceFor = null)
+        Func<uint, bool, int, long?>? reviewedPrice = null,
+        Func<uint, bool, int, bool>? reviewedFloor = null,
+        Func<uint, bool, int, SalesSignal>? salesFor = null, Func<BoardObservation?>? observationForPlan = null)
     {
         var result = new Result();
         foreach (var l in listings)
         {
-            var includeBait = includeBaitForPlan?.Invoke(l.ItemId, l.IsHQ) == true;
-            if (isHeld?.Invoke(l.ItemId, l.IsHQ) == true)
+            var held = isHeld?.Invoke(l.ItemId, l.IsHQ) == true;
+            var offers = held ? null : competitors(l.ItemId, l.IsHQ);
+            var reviewed = reviewedPrice?.Invoke(l.ItemId, l.IsHQ, l.Quantity);
+            var floorReviewed = reviewedFloor?.Invoke(l.ItemId, l.IsHQ, l.Quantity) == true;
+            var d = RepriceRules.Quote(l.Quantity, l.UnitPrice, offers ?? [], floorFor(l.ItemId, l.IsHQ), settings,
+                held ? SalesSignal.Empty : salesFor?.Invoke(l.ItemId, l.IsHQ, l.Quantity) ?? SalesSignal.Empty,
+                !held && includeBaitForPlan?.Invoke(l.ItemId, l.IsHQ, l.Quantity) == true, reviewed, floorReviewed, held);
+            if (offers != null) d = d with { Observation = observationForPlan?.Invoke() };
+            if (held) result.HeldCount++;
+            if (offers == null && d.Reason == RepriceReason.NoCompetitor)
+                d = d with { Reason = marketTimedOut?.Invoke(l.ItemId) == true ? RepriceReason.NoData : RepriceReason.Error };
+            var undercutters = MarketOfferFormat.Undercutters(offers ?? [], l.UnitPrice);
+            var dropped = d.MatchedBait ? [] : BaitFinder.Dropped(offers ?? [], d.BaitBoundary);
+            if (dropped.Count > 0)
             {
-                onDecision?.Invoke(l, new RepriceDecision(l.UnitPrice, false, RepriceReason.Held, 0), [], []);
-                result.HeldCount++;
-                result.NotApplied.Add(new PriceHistoryRow
-                {
-                    UtcTime = nowUtc,
-                    Retainer = retainerName,
-                    Slot = l.Slot,
-                    ItemId = l.ItemId,
-                    Hq = l.IsHQ,
-                    Qty = l.Quantity,
-                    OldPrice = l.UnitPrice,
-                    NewPrice = l.UnitPrice,
-                    Applied = false,
-                    Reason = RepriceReason.Held,
-                });
-                continue;
+                var notice = new BaitNotice(l.ItemId, l.IsHQ, retainerName, dropped, d.LowestCompetitor, l.Quantity);
+                if (notice.MatchPrice > 0) result.BaitPrices[(l.Slot, l.ItemId, l.IsHQ)] = notice.MatchPrice;
+                if (!result.Baits.Exists(b => b.ItemId == l.ItemId && b.IsHq == l.IsHQ && b.Quantity == l.Quantity))
+                    result.Baits.Add(notice);
             }
-            var offers = competitors(l.ItemId, l.IsHQ);
-            RepriceDecision d;
-            var undercutters = string.Empty;
-            IReadOnlyList<MarketOffer> dropped = [];
-            if (offers == null)
-            {
-                var reason = marketTimedOut?.Invoke(l.ItemId) == true ? RepriceReason.NoData : RepriceReason.Error;
-                d = new RepriceDecision(l.UnitPrice, false, reason, 0);
-            }
-            else
-            {
-                var prices = new List<long>(offers.Count);
-                foreach (var o in offers) prices.Add(o.Price);
-                prices.Sort();
-                d = RepriceRules.Decide(l.UnitPrice, prices, floorFor(l.ItemId, l.IsHQ), settings, includeBait,
-                    reviewedPrice?.Invoke(l.ItemId, l.IsHQ), reviewedFloor?.Invoke(l.ItemId, l.IsHQ) == true,
-                    referencePriceFor?.Invoke(l.ItemId, l.IsHQ));
-                undercutters = MarketOfferFormat.Undercutters(offers, l.UnitPrice);
-                dropped = BaitFinder.Dropped(offers, d.LowestCompetitor);
-                if (dropped.Count > 0)
-                {
-                    result.BaitPrices[(l.Slot, l.ItemId, l.IsHQ)] = dropped[0].Price;
-                    if (!result.Baits.Exists(b => b.ItemId == l.ItemId && b.IsHq == l.IsHQ))
-                        result.Baits.Add(new BaitNotice(l.ItemId, l.IsHQ, retainerName, dropped, d.LowestCompetitor));
-                }
-            }
-
-            onDecision?.Invoke(l, d, offers ?? Array.Empty<MarketOffer>(), dropped);
+            onDecision?.Invoke(l, d, offers ?? [], dropped);
 
             if (d.Apply)
             {
@@ -113,9 +86,12 @@ public static class AutoRepricePlanner
                     LowestCompetitor = d.LowestCompetitor,
                     Reason = d.Reason,
                     BypassedMaxDrop = d.BypassedMaxDrop,
-                    InflatedCurrent = d.InflatedCurrent,
+                    Quote = d,
+                    Supported = d.Supported,
+                    WeakEvidence = d.Weak,
                     MatchedBait = d.MatchedBait,
                     MatchedPrice = d.MatchedPrice,
+                    ClickReviewedFloor = d.MatchedPrice ? floorReviewed && reviewed == d.NewPrice : null,
                     ClampedFloor = d.ClampedFloor,
                     Undercutters = undercutters,
                 });
@@ -134,6 +110,7 @@ public static class AutoRepricePlanner
                     LowestCompetitor = d.LowestCompetitor,
                     NewPrice = d.NewPrice,
                     Applied = false,
+                    WeakEvidence = d.Weak,
                     Reason = d.Reason,
                     ClampedFloor = d.ClampedFloor,
                     Undercutters = undercutters,

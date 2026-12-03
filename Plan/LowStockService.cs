@@ -112,20 +112,22 @@ public sealed class LowStockService : IDisposable
         => RestockPlanner.PerListing(e, tracker.ActiveFor(e.ItemId, e.IsHq, MyRetainers().Select(r => r.Key).ToHashSet())
             .Select(r => r.Quantity));
 
-    /// <summary>Entry price, else a floored suggestion from our listing or the market, else 0.</summary>
-    public long Price(LowStockEntry e) => PriceForRestock(e).UnitPrice;
-
     internal RestockPrice PriceForRestock(LowStockEntry e)
     {
         if (e.Price > 0) return new(ApplyFloor(e, e.Price), AutoRestockPriceKind.Manual);
-        var ours = CurrentPrice(e);
-        if (ours > 0) return new(ApplyFloor(e, ours), AutoRestockPriceKind.Listing);
-        var offer = marketCache.CachedLowest(Plugin.Instance.MarketWatcher.HomeWorldId, e.ItemId, e.IsHq,
-            configuration.MatchQuality.For(e.ItemId, e.IsHq));
-        var now = DateTime.UtcNow;
-        return RestockPricing.FromCache(offer, now, configuration.AutoRestockMaxScanAgeHours,
-            configuration.UndercutGil, configuration.EffectiveFloorFor(e.ItemId, e.IsHq, costLedger).Price,
-            Plugin.Instance.ReferencePriceFor(e.ItemId, e.IsHq, now), configuration.MaxRaisePercent) ?? default;
+        return Preview(e, PerListing(e), DateTime.UtcNow);
+    }
+
+    private readonly Dictionary<(uint World, uint Item, bool Hq, int Q), (DateTime Time, RestockPrice Price)> previews = new();
+
+    private RestockPrice Preview(LowStockEntry e, int q, DateTime now)
+    {
+        var key = (Plugin.Instance.MarketWatcher.HomeWorldId, e.ItemId, e.IsHq, q);
+        if (previews.TryGetValue(key, out var previous) && now - previous.Time < TimeSpan.FromSeconds(1))
+            return previous.Price;
+        var price = Plugin.Instance.RestockQuote("stock_preview", e.ItemId, e.IsHq, Math.Max(1, q), EffectiveFloor(e.ItemId, e.IsHq), now);
+        previews[key] = (now, price);
+        return price;
     }
 
     internal long EffectiveFloor(uint id, bool hq) => configuration.EffectiveFloorFor(id, hq, costLedger).Price;
@@ -226,12 +228,7 @@ public sealed class LowStockService : IDisposable
         }
         if (plan.PriceKind == AutoRestockPriceKind.Pending)
         {
-            var world = Plugin.Instance.MarketWatcher.HomeWorldId;
-            var cached = marketCache.CachedLowest(world, entry.ItemId, entry.IsHq, configuration.MatchQuality.For(entry.ItemId, entry.IsHq));
-            var floor = configuration.EffectiveFloorFor(entry.ItemId, entry.IsHq, costLedger).Price;
-            var fallback = RestockPricing.Resolve(null, cached, now, configuration.AutoRestockMaxScanAgeHours,
-                configuration.UndercutGil, floor, () => Plugin.Instance.LastSaleFor(entry.ItemId, entry.IsHq),
-                Plugin.Instance.ReferencePriceFor(entry.ItemId, entry.IsHq, now), configuration.MaxRaisePercent);
+            var fallback = Preview(entry, plan.Actions[0].Quantity, now);
             if (fallback.UnitPrice > 0)
                 lines.Add(string.Format(Strings.StockCycleFallback, fallback.UnitPrice,
                     Strings.AutoRestockPriceLabel(fallback)));
@@ -247,9 +244,9 @@ public sealed class LowStockService : IDisposable
         var cid = Cid();
         RestockPrice Price(uint id, bool hq)
         {
-            if (ListedUnits(id, hq) == 0) return new(0, AutoRestockPriceKind.Pending);
-            return PriceForRestock(configuration.LowStock.Find(e => e.ItemId == id && e.IsHq == hq)
-                ?? new() { ItemId = id, IsHq = hq });
+            var entry = configuration.LowStock.Find(e => e.ItemId == id && e.IsHq == hq);
+            return entry?.Price > 0 ? new(ApplyFloor(entry, entry.Price), AutoRestockPriceKind.Manual)
+                : new(0, AutoRestockPriceKind.Pending);
         }
         return OverflowPlanner.Plan(rows, configuration.LowStock, CurrentRetainers(),
             configuration.Characters.GetValueOrDefault(CharacterSnapshot.MakeKey(cid)), configuration.SlotPlans,
@@ -283,7 +280,7 @@ public sealed class LowStockService : IDisposable
             var active = tracker.ActiveFor(e.ItemId, e.IsHq).Where(r => r.MissingSinceUtc == null)
                 .ToLookup(r => (r.RetainerKey, r.Slot));
             var listings = retainers.SelectMany(r => r.Listings
-                .Where(l => l.UnitPrice >= floor && active[(r.Key, l.ListingIndex)].Any(record => l.ItemId == record.ItemId
+                .Where(l => active[(r.Key, l.ListingIndex)].Any(record => l.ItemId == record.ItemId
                     && l.IsHQ == record.IsHq && l.Quantity == record.Quantity))
                 .Select(l => (r.Key, l)));
             actions = StackTopUpPlanner.Plan(e.ItemId, e.IsHq, RetainerWatcher.ResolveMaxListingStack(row),
@@ -307,27 +304,15 @@ public sealed class LowStockService : IDisposable
     public List<string> PreferredRetainers(LowStockEntry e)
         => tracker.PreferredRetainers(e.ItemId, e.IsHq, MyRetainers().Select(s => s.Key).ToHashSet());
 
-    /// <summary>
-    /// Market lowest (bait filtered) - undercut from the last fetch, with when it was fetched.
-    /// Null when neither a live scan nor a saved price is available for the home world.
-    /// </summary>
-    public (long Price, DateTime FetchedUtc)? Suggestion(LowStockEntry e)
+    /// <summary>Quote for the selected listing size and the time of its latest board observation.</summary>
+    internal (long Price, DateTime FetchedUtc, AutoRestockPriceKind Kind)? Suggestion(LowStockEntry e)
     {
         var world = Plugin.Instance.MarketWatcher.HomeWorldId;
-        var matchQuality = configuration.MatchQuality.For(e.ItemId, e.IsHq);
-        var offer = marketCache.CachedLowest(world, e.ItemId, e.IsHq, matchQuality, CurrentPrice(e));
-        return offer is { } found ? (PriceFromLowest(e, found.Lowest), found.UpdatedUtc) : null;
+        var now = DateTime.UtcNow;
+        var quote = Preview(e, PerListing(e), now);
+        var scan = marketCache.CachedScan(world, e.ItemId);
+        return quote.UnitPrice > 0 || scan.HasValue ? (quote.UnitPrice, scan?.UpdatedUtc ?? now, quote.Kind) : null;
     }
-
-    private long CurrentPrice(LowStockEntry e)
-    {
-        var keys = MyRetainers().Select(s => s.Key).ToHashSet();
-        return tracker.ActiveFor(e.ItemId, e.IsHq).Where(r => keys.Contains(r.RetainerKey))
-            .Select(r => r.LastPrice).Where(p => p > 0).DefaultIfEmpty(0).Min();
-    }
-
-    private long PriceFromLowest(LowStockEntry e, long lowest)
-        => lowest > 0 ? ApplyFloor(e, Math.Max(1, lowest - Math.Max(0, configuration.UndercutGil))) : 0;
 
     private long ApplyFloor(LowStockEntry e, long price) =>
         Math.Max(price, configuration.EffectiveFloorFor(e.ItemId, e.IsHq, costLedger).Price);

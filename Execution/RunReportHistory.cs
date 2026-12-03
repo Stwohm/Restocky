@@ -25,12 +25,13 @@ internal sealed record RunEntry(string Retainer, RunEntryKind Kind, string Detai
             RepriceReason.MaxDrop or RepriceReason.MaxRaise => RunEntryKind.Guarded,
             RepriceReason.NoData => RunEntryKind.NoData,
             RepriceReason.Error => RunEntryKind.Error,
-            RepriceReason.Undercut or RepriceReason.Outlier or RepriceReason.Floor when prefill => RunEntryKind.Planned,
+            RepriceReason.Undercut or RepriceReason.Outlier or RepriceReason.Floor or RepriceReason.RecentSales or RepriceReason.WeakEvidence when prefill => RunEntryKind.Planned,
             _ => RunEntryKind.Kept,
         };
         var decision = new RepriceDecision(row.NewPrice, row.Applied || prefill, row.Reason, row.LowestCompetitor);
         var reason = row.Reason == RepriceReason.Error
             ? row.ErrorDetail ?? Strings.RunRepriceError : Strings.PriceDecisionLabel(decision);
+        if (row.WeakEvidence && row.Reason != RepriceReason.WeakEvidence) reason += " · " + Strings.WeakEvidence;
         if (row.ClampedFloor > 0 && row.Reason != RepriceReason.Floor)
             reason += " · " + string.Format(Strings.DecisionFloor, row.ClampedFloor);
         var detail = row.Applied

@@ -23,7 +23,7 @@ public class MixedStockFloorTests
         Assert.Equal(expected, floor);
         if (expected == 6)
         {
-            var decision = RepriceRules.Decide(58, [57], floor, new());
+            var decision = RepriceRulesTests.SingleUnitQuote(58, [57], floor, new());
             Assert.True(decision.Apply);
             Assert.Equal(56, decision.NewPrice);
         }
@@ -49,7 +49,7 @@ public class MixedStockFloorTests
     {
         var plan = AutoRepricePlanner.Plan("key", "RetainerA", [new(4, 8, false, 3000, oldPrice)],
             (_, _) => [new(57, "Rival", 1)], (_, _) => 76, new(), DateTime.UtcNow,
-            reviewedPrice: (_, _) => 76);
+            reviewedPrice: (_, _, _) => 76);
         Assert.Empty(plan.Actions);
         var row = Assert.Single(plan.NotApplied);
         Assert.False(row.Applied);

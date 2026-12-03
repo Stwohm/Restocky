@@ -21,6 +21,6 @@ internal sealed class LateOfferings
         foreach (var (id, offer) in page)
             changed |= listings.TryAdd(id, offer);
         return changed ? new MarketScan(listings.Values.Where(o => !o.IsHQ), listings.Values.Where(o => o.IsHQ))
-            { WorldId = world } : null;
+            { WorldId = world, Observation = new("late_pages", System.DateTime.UtcNow, request) } : null;
     }
 }

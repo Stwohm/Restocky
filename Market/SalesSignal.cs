@@ -7,6 +7,10 @@ namespace Restocker.Market;
 
 internal sealed record SalesSignal(long? H, bool Valid, long? H30, long? Own, IReadOnlyList<MarketSale> Recent)
 {
+    internal int Groups { get; init; }
+    internal int KnownBuyers { get; init; }
+    internal int MatchedOwn { get; init; }
+
     internal static readonly SalesSignal Empty = new(null, false, null, null, []);
 
     internal bool Supports(long p, int quantity)
@@ -26,15 +30,16 @@ internal sealed record SalesSignal(long? H, bool Valid, long? H30, long? Own, IR
         var last = ours.FirstOrDefault(r => r.RecordedSaleUtc >= since);
         var ownPrice = last == null ? 0 : RestockPricing.SaleUnitPrice(last);
         var eligible = market.Where(s => s.ItemId == item && s.IsHq == hq && s.UnitPrice is > 0 and <= uint.MaxValue
-            && 2L * s.Quantity >= quantity && s.Quantity < 2L * quantity && s.SoldUtc >= since && s.SoldUtc <= now);
+            && 2L * s.Quantity >= quantity && s.Quantity < 2L * quantity && s.SoldUtc >= since && s.SoldUtc <= now).ToArray();
         var external = DailyMarketSales.External(eligible, ours).ToArray();
         var week = external.Where(s => s.SoldUtc >= now.AddDays(-7)).ToArray();
         var recent = week.Where(s => s.SoldUtc >= now.AddHours(-48)).ToArray();
         var (h, groups) = Median(week, quantity, now);
-        var valid = groups >= 3 && recent.Length > 0
-            && week.Select(s => s.BuyerName).Where(b => !string.IsNullOrWhiteSpace(b)).Distinct().Take(2).Count() == 2;
+        var buyers = week.Select(s => s.BuyerName).Where(b => !string.IsNullOrWhiteSpace(b)).Distinct().Count();
+        var valid = groups >= 3 && recent.Length > 0 && buyers >= 2;
         var (h30, groups30) = Median(external, quantity, now);
-        return new(h, valid, groups30 >= 2 ? h30 : null, ownPrice is > 0 and <= uint.MaxValue ? ownPrice : null, recent);
+        return new(h, valid, groups30 >= 2 ? h30 : null, ownPrice is > 0 and <= uint.MaxValue ? ownPrice : null, recent)
+            { Groups = groups, KnownBuyers = buyers, MatchedOwn = eligible.Length - external.Length };
     }
 
     private static (long? Price, int Groups) Median(IEnumerable<MarketSale> sales, int quantity, DateTime now)

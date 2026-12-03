@@ -43,11 +43,24 @@ public sealed unsafe partial class Executor
     {
         var im = InventoryManager.Instance();
         var topUp = action.TopUp!;
+        var quoted = Plugin.Instance.RestockQuote("top_up", action.ItemId, action.IsHQ, action.Quantity,
+            AutoRestockFloor(action.ItemId, action.IsHQ), DateTime.UtcNow, current: action.OldPrice);
+        action.UnitPrice = quoted.UnitPrice;
+        action.RestockPrice = quoted;
+        if (quoted.UnitPrice == 0)
+        {
+            var decision = quoted.Decision;
+            if (decision.MarkForReview)
+                ChatEvents.Add(GuardEvent(action.ItemId, action.IsHQ, CurrentJob.RetainerName, action.OldPrice,
+                    decision.NewPrice, decision.Reason, decision.ClampedFloor, action.Quantity, decision.Weak));
+            FailTopUp(Strings.PriceDecisionLabel(decision));
+            return;
+        }
         var market = GetTopUpMarketSlot(im, action);
         if (Mode != ExecutionMode.ApplyActions || unconfirmedTopUpItems.Contains((action.ItemId, action.IsHQ))
             || !ValidWritePrice(action)
             || !MatchesTopUpMarketItem(market, action) || market->Quantity != topUp.OriginalQuantity
-            || im->GetRetainerMarketPrice((short)action.ListingIndex) != (ulong)action.UnitPrice)
+            || im->GetRetainerMarketPrice((short)action.ListingIndex) != (ulong)action.OldPrice)
         {
             FailTopUp("planned listing is no longer available");
             return;
@@ -108,11 +121,14 @@ public sealed unsafe partial class Executor
             if (TopUpReadback.Confirmed(MatchesTopUpMarketItem(market, action), market->Quantity, action.Quantity,
                     price, action.UnitPrice, bagDecrement))
             {
-                ChatEvents.Add(new(ChatCategory.Restocked, $"{topUp.OriginalQuantity} → {action.Quantity} @ {action.UnitPrice:N0}",
-                    action.ItemId, action.IsHQ, CurrentJob.RetainerName));
+                var label = action.RestockPrice is { } quote ? Strings.AutoRestockPriceLabel(quote) : "";
+                ChatEvents.Add(new(ChatCategory.Restocked, $"{topUp.OriginalQuantity} → {action.Quantity} @ {action.UnitPrice:N0} · {label}",
+                    action.ItemId, action.IsHQ, CurrentJob.RetainerName, Proposed: action.UnitPrice, Match: action.RestockPrice?.Decision.Weak == true,
+                    Floor: action.RestockPrice?.Decision.ClampedFloor ?? 0, Quantity: action.Quantity));
                 RunHistory?.Add(new RunEntry(CurrentJob.RetainerName, RunEntryKind.TopUp,
                     string.Format(Strings.RunTopUpDone, AutoRestockItemName(action.ItemId, action.IsHQ),
-                        topUp.OriginalQuantity, action.Quantity, action.UnitPrice)));
+                        topUp.OriginalQuantity, action.Quantity, action.UnitPrice) + " · " + label));
+                RecordTopUpResult(action, "confirmed");
                 FinishTopUp();
             }
             else
@@ -187,9 +203,9 @@ public sealed unsafe partial class Executor
             return;
         }
 
-        if (!ValidWritePrice(action))
+        if (configuration.IsHeld(action.ItemId, action.IsHQ) || !ValidWritePrice(action))
         {
-            FailTopUp("original price no longer meets the configured floor");
+            FailTopUp("Hold or the current floor prevents relisting");
             return;
         }
         var beforeTransfer = topUp.BagUnits + topUp.SaddleUnits == 0 ? run.BalanceBefore.Values.Sum() : (int?)null;
@@ -332,6 +348,7 @@ public sealed unsafe partial class Executor
     private void FailTopUp(string reason)
     {
         var action = currentJobActions.Peek();
+        RecordTopUpResult(action, reason);
         var name = AutoRestockItemName(action.ItemId, action.IsHQ);
         var retainer = CurrentJob.RetainerName;
         log.Warning($"[Restocker] top-up skipped retainer={retainer} market#{action.ListingIndex} item={action.ItemId} hq={action.IsHQ}: {reason}");
@@ -343,7 +360,7 @@ public sealed unsafe partial class Executor
             var market = GetTopUpMarketSlot(im, action);
             if (run.ReturnedStack == null && MatchesTopUpMarketItem(market, action)
                 && market->Quantity == action.TopUp!.OriginalQuantity
-                && im->GetRetainerMarketPrice((short)action.ListingIndex) == (ulong)action.UnitPrice
+                && im->GetRetainerMarketPrice((short)action.ListingIndex) == (ulong)action.OldPrice
                 && balance == run.BalanceBefore.Values.Sum())
             {
                 message = string.Format(Strings.TopUpStillListed, name, retainer, market->Quantity);
@@ -370,6 +387,13 @@ public sealed unsafe partial class Executor
         ChatEvents.Add(new(ChatCategory.Problems, message));
         RunHistory?.Add(new RunEntry(retainer, RunEntryKind.Error, message));
         FinishTopUp();
+    }
+
+    private void RecordTopUpResult(PlannedAction action, string outcome)
+    {
+        if (action.RestockPrice is { } quote)
+            Plugin.Instance.RecordQuote("top_up_result", action.ItemId, action.IsHQ, action.Quantity, action.OldPrice,
+                AutoRestockFloor(action.ItemId, action.IsHQ), quote.Decision, action.RetainerKey, action.ListingIndex, outcome);
     }
 
     private void FinishTopUp()
