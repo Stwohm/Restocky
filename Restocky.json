@@ -13,5 +13,5 @@
     "list"
   ],
   "RepoUrl": "https://github.com/Stwohm/Restocky",
-  "Changelog": "0.3.20.2 — A board far above the median sale is only treated as a wall when it is also more than 30% above the top of what buyers paid this week (80th percentile of comparable sales). Behind a real wall the price goes to that level instead of the median, so a dip we caused ourselves (e.g. Mythril 250 while buyers paid 359–373) no longer drags a recovered board down."
+  "Changelog": "0.3.20.3 — A repeat seller only counts as a competitor when their listing is a comparable lot (at least 30% of ours). Small piles (e.g. 5 units at 499 in front of a 99-lot, or 200 crystals in front of 1000) are judged by the minutes-of-stock-ahead rule only, so they no longer drag the price down."
 }

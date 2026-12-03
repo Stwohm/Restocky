@@ -247,7 +247,8 @@ public static class RepriceRules
         {
             units += offer.Quantity;
             if (units > tolerance) return (offer.Price, "tolerance", null);
-            if (previousCheaperSellers?.Contains(offer.SellerKey) == true)
+            // Only a seller relisting a comparable lot can starve our turn; small piles stay with the tolerance rule.
+            if (MeetsLotMinimum(quantity, offer.Quantity) && previousCheaperSellers?.Contains(offer.SellerKey) == true)
                 return (offer.Price, "repeat_seller", string.IsNullOrWhiteSpace(offer.Seller) ? offer.SellerKey : offer.Seller);
         }
         return default;

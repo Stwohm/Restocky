@@ -446,12 +446,13 @@ public sealed class QuoteTests
     [Fact]
     public void Raw_amber_rescan_in_the_same_cycle_is_not_a_previous_scan()
     {
-        // Full cycle 2026-12-03 04:20 and 04:22: the second visit must not count Averill's 3 units as a repeat.
-        MarketOffer[] board = [new(730, "Averill", 3), new(750, "B", 99), new(750, "B", 99), new(750, "B", 99)];
+        // Full cycle 2026-12-03 04:20 and 04:22: the second visit must not count Averill's 30 units as a repeat.
+        // Fast item: 100/h tolerates 100 units ahead, so only the repeat rule can make a comparable lot a competitor.
+        MarketOffer[] board = [new(730, "Averill", 30), new(750, "B", 99), new(750, "B", 99), new(750, "B", 99)];
         var history = new AheadStockHistory();
         history.Record(5, 1, false, Now.AddMinutes(-2), 749, board);
         history.Record(5, 1, false, Now, 749, board);
-        var d = Both(99, board, SalesSignal.Empty with { Velocity = 8.5m }, 749, 749,
+        var d = Both(99, board, SalesSignal.Empty with { Velocity = 100 }, 749, 749,
             previousSellers: history.PreviousSellers(5, 1, false, Now, Now));
         Assert.Equal(750, d.LotPrice);
         Assert.Equal("tolerance", d.Trigger);
@@ -461,7 +462,7 @@ public sealed class QuoteTests
         cycles.Record(5, 1, false, Now.AddHours(-1), 749, board);
         cycles.Record(5, 1, false, Now.AddMinutes(-2), 749, board);
         cycles.Record(5, 1, false, Now, 749, board);
-        var repeat = Both(99, board, SalesSignal.Empty with { Velocity = 8.5m }, 729, 749,
+        var repeat = Both(99, board, SalesSignal.Empty with { Velocity = 100 }, 729, 749,
             previousSellers: cycles.PreviousSellers(5, 1, false, Now, Now));
         Assert.Equal(730, repeat.LotPrice);
         Assert.Equal("repeat_seller", repeat.Trigger);
@@ -470,13 +471,13 @@ public sealed class QuoteTests
     [Fact]
     public void Raw_amber_keeps_undercutting_a_repeat_seller_instead_of_flapping_back()
     {
-        MarketOffer[] board = [new(730, "Ali", 3), new(750, "B", 99), new(750, "B", 99), new(750, "B", 99), new(750, "B", 99)];
+        MarketOffer[] board = [new(730, "Ali", 30), new(750, "B", 99), new(750, "B", 99), new(750, "B", 99), new(750, "B", 99)];
         var history = new AheadStockHistory();
         history.Record(5, 1, false, Now.AddHours(-2), 749, board);
         // We undercut Ali to 729 last scan; Ali at 730 is no longer cheaper than us but must stay tracked.
         history.Record(5, 1, false, Now.AddHours(-1), 729, board);
         history.Record(5, 1, false, Now, 729, board);
-        var d = Both(99, board, SalesSignal.Empty with { Velocity = 11 }, 729, 729,
+        var d = Both(99, board, SalesSignal.Empty with { Velocity = 100 }, 729, 729,
             previousSellers: history.PreviousSellers(5, 1, false, Now, Now));
         Assert.Equal(730, d.LotPrice);
         Assert.Equal("repeat_seller", d.Trigger);
@@ -489,15 +490,28 @@ public sealed class QuoteTests
     public void Raw_amber_counts_a_previously_cheaper_seller_until_the_scan_expires(int hours,
         long competitor, string trigger, string? seller)
     {
-        MarketOffer[] board = [new(730, "Ali", 3), new(750, "B", 99), new(750, "B", 99), new(750, "B", 99), new(750, "B", 99)];
+        MarketOffer[] board = [new(730, "Ali", 30), new(750, "B", 99), new(750, "B", 99), new(750, "B", 99), new(750, "B", 99)];
         var history = new AheadStockHistory();
         history.Record(5, 1, false, Now.AddHours(-hours), 749, board);
         history.Record(5, 1, false, Now, 749, board);
-        var d = Both(99, board, SalesSignal.Empty with { Velocity = 11 }, competitor - 1, 749,
+        var d = Both(99, board, SalesSignal.Empty with { Velocity = 100 }, competitor - 1, 749,
             previousSellers: history.PreviousSellers(5, 1, false, Now, Now));
         Assert.Equal(competitor, d.LotPrice);
         Assert.Equal(trigger, d.Trigger);
         Assert.Equal(seller, d.RepeatSeller);
+    }
+
+    [Fact]
+    public void Repeat_seller_with_a_small_pile_stays_with_the_tolerance_rule()
+    {
+        // 2026-12-03 Dense Aluminum: Sordini's 5 units at 499 repeated, and would have dragged our 99-lot from 592.
+        var board = Board((5, 499), (7, 504), (6, 587), (99, 987));
+        var history = new AheadStockHistory();
+        history.Record(5, 1, false, Now.AddHours(-1), 592, board);
+        var d = RepriceRules.Quote(99, 592, board, 0, new(), SalesSignal.Empty with { Velocity = 25.8m },
+            previousCheaperSellers: history.PreviousSellers(5, 1, false, Now, Now));
+        Assert.Equal(987, d.LotPrice);
+        Assert.Equal("tolerance", d.Trigger);
     }
 
     [Fact]

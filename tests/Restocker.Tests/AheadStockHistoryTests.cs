@@ -6,7 +6,7 @@ namespace Restocker.Tests;
 public sealed class AheadStockHistoryTests
 {
     private static readonly DateTime Now = new(2026, 12, 3, 10, 0, 0, DateTimeKind.Utc);
-    private static readonly MarketOffer Ali = new(730, "Ali", 3) { RetainerId = 42 };
+    private static readonly MarketOffer Ali = new(730, "Ali", 30) { RetainerId = 42 };
     private static readonly MarketOffer Bora = new(740, "Bora", 3);
 
     [Fact]
@@ -53,7 +53,7 @@ public sealed class AheadStockHistoryTests
 
         var previous = history.PreviousSellers(5, 1, false, Now, Now);
         var board = new[] { Ali with { Seller = "#2A" }, new MarketOffer(750, "Bora", 99) };
-        var decision = RepriceRules.Quote(99, 749, board, 0, new(), SalesSignal.Empty with { Velocity = 11 },
+        var decision = RepriceRules.Quote(99, 749, board, 0, new(), SalesSignal.Empty with { Velocity = 100 },
             previousCheaperSellers: previous);
         Assert.Equal(Ali.SellerKey, Assert.Single(previous!));
         Assert.Equal("repeat_seller", decision.Trigger);
