@@ -13,5 +13,5 @@
     "list"
   ],
   "RepoUrl": "https://github.com/Stwohm/Restocky",
-  "Changelog": "0.3.19.1 — Recent sales override the board only when the board is a wall (more than Max raise % above sales); otherwise prices follow the board. A cheap listing within 10% of recent sales is no longer treated as bait."
+  "Changelog": "0.3.19.2 — Any single listing of at least 30% of your lot size (and under 2x) now competes, so 42 or 36 units in front of a 99 stack are undercut while tiny 3-unit or 200-crystal listings are still ignored. When no listing of your size is on the board, the price goes just under the cheapest smaller listing, capped at twice recent sales."
 }
