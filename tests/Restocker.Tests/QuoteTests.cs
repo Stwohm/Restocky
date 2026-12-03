@@ -212,7 +212,36 @@ public sealed class QuoteTests
     public void Cordia_wall_does_not_override_completed_sales()
     {
         var sales = Sales(23, 375, 386, 420, 485, 490);
-        Assert.Equal("board_conflicts_with_sales", Both(23, Board((23,969),(23,969),(23,969)), sales, 420, 374).Rule);
+        // 969 is still a wall, but the target is the top of what buyers paid (P80 485), not the median.
+        Assert.Equal("board_conflicts_with_sales", Both(23, Board((23,969),(23,969),(23,969)), sales, 485, 374).Rule);
+    }
+
+    [Fact]
+    public void Mythril_recovered_board_is_not_a_wall_after_our_own_dip()
+    {
+        // 2026-12-03: buyers paid 359-373 for full lots, then our undercut chain dragged the latest sales to 250.
+        // Five 99-lots at 470 are within 30% of what buyers proved they pay, so follow the board instead of dumping to 250.
+        var sales = SalesSignal.Calculate(1, false, 99, new[]
+        {
+            new MarketSale(1, false, 99, 250, Now.AddHours(-7), "higher"),
+            new MarketSale(1, false, 99, 250, Now.AddHours(-7).AddSeconds(5), "higher"),
+            new MarketSale(1, false, 99, 250, Now.AddHours(-3), "other"),
+            new MarketSale(1, false, 99, 365, Now.AddHours(-13), "cherry"),
+            new MarketSale(1, false, 96, 373, Now.AddHours(-13).AddMinutes(12), "cherry"),
+            new MarketSale(1, false, 99, 359, Now.AddHours(-21), "yumi"),
+        }, [], Now);
+        Assert.Equal(250, sales.H);
+        var d = Both(99, Board((99,470),(99,470),(99,470),(99,470),(99,470)), sales, 469, 489);
+        Assert.Equal("unsupported_board", d.Rule);
+    }
+
+    [Fact]
+    public void Majestic_single_high_sale_does_not_dissolve_the_wall()
+    {
+        var sales = Sales(1, 59000, 59500, 60000, 58000, 61000, 150000);
+        var d = Both(1, Board((1,150000),(2,150000),(1,1300000)), sales, sales.WallReference!.Value, 59941);
+        Assert.Equal("board_conflicts_with_sales", d.Rule);
+        Assert.True(d.NewPrice <= 61000);
     }
 
     [Fact]

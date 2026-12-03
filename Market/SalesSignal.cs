@@ -12,6 +12,10 @@ internal sealed record SalesSignal(long? H, bool Valid, long? H30, long? Own, IR
     internal int MatchedOwn { get; init; }
     internal decimal? Velocity { get; init; }
     internal long? BaitReference => Valid ? H : H30;
+    // 80th percentile of the week's comparable external sales, without recency decay. A wall is judged
+    // against what buyers have proven they pay, so a dip we caused ourselves cannot drag a recovered board down.
+    internal long? High { get; init; }
+    internal long? WallReference => High is { } high && H is { } h ? Math.Max(high, h) : H;
 
     internal static readonly SalesSignal Empty = new(null, false, null, null, []);
 
@@ -43,15 +47,16 @@ internal sealed record SalesSignal(long? H, bool Valid, long? H30, long? Own, IR
             : velocitySales.Sum(s => (long)s.Quantity) * (decimal)TimeSpan.TicksPerHour
                 / Math.Max(6 * TimeSpan.TicksPerHour, (now - velocitySales.Min(s => s.SoldUtc)).Ticks);
         var recent = week.Where(s => s.SoldUtc >= now.AddHours(-48)).ToArray();
-        var (h, groups) = Median(week, quantity, now);
+        var (h, groups) = Quantile(week, quantity, now, 0.5, decay: true);
+        var (high, _) = Quantile(week, quantity, now, 0.8, decay: false);
         var buyers = week.Select(s => s.BuyerName).Where(b => !string.IsNullOrWhiteSpace(b)).Distinct().Count();
         var valid = groups >= 3 && recent.Length > 0 && buyers >= 2;
-        var (h30, groups30) = Median(external, quantity, now);
+        var (h30, groups30) = Quantile(external, quantity, now, 0.5, decay: true);
         return new(h, valid, groups30 >= 2 ? h30 : null, ownPrice is > 0 and <= uint.MaxValue ? ownPrice : null, recent)
-            { Groups = groups, KnownBuyers = buyers, MatchedOwn = eligible.Length - external.Length, Velocity = velocity };
+            { Groups = groups, KnownBuyers = buyers, MatchedOwn = eligible.Length - external.Length, Velocity = velocity, High = high };
     }
 
-    private static (long? Price, int Groups) Median(IEnumerable<MarketSale> sales, int quantity, DateTime now)
+    private static (long? Price, int Groups) Quantile(IEnumerable<MarketSale> sales, int quantity, DateTime now, double q, bool decay)
     {
         var weighted = new List<(long Price, double Weight)>();
         var groups = 0;
@@ -68,16 +73,16 @@ internal sealed record SalesSignal(long? H, bool Valid, long? H30, long? Own, IR
                 for (var i = start; i < end; i++)
                 {
                     var sale = rows[i];
-                    weighted.Add((sale.UnitPrice, sale.Quantity * scale * Math.Pow(2, -(now - sale.SoldUtc).TotalHours / 48)));
+                    weighted.Add((sale.UnitPrice, sale.Quantity * scale * (decay ? Math.Pow(2, -(now - sale.SoldUtc).TotalHours / 48) : 1)));
                 }
                 groups++;
                 start = end;
             }
         }
-        var half = weighted.Sum(s => s.Weight) / 2;
+        var cut = weighted.Sum(s => s.Weight) * q;
         double cumulative = 0;
         foreach (var sale in weighted.OrderBy(s => s.Price))
-            if ((cumulative += sale.Weight) >= half) return (sale.Price, groups);
+            if ((cumulative += sale.Weight) >= cut) return (sale.Price, groups);
         return (null, 0);
     }
 }

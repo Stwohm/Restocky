@@ -164,7 +164,7 @@ public static class RepriceRules
         var demand = p > 0 && sales.Supports(p, quantity);
         var supported = !matchedBait && p > 0 && (sales.Valid && SalesSignal.Within(p, sales.H!.Value) || demand);
         var wallPercent = settings.MaxRaisePercent > 0 ? settings.MaxRaisePercent : 30;
-        var wall = !matchedBait && p > 0 && sales.Valid && !demand && ChangePercent(sales.H!.Value, p) > wallPercent;
+        var wall = !matchedBait && p > 0 && sales.Valid && !demand && ChangePercent(sales.WallReference!.Value, p) > wallPercent;
         var reason = !matchedBait && board.Length > 0 && boundary > board[0].Price ? RepriceReason.Outlier : RepriceReason.Undercut;
         string rule;
         long target;
@@ -175,7 +175,8 @@ public static class RepriceRules
         }
         else if (sales.Valid)
         {
-            target = sales.H!.Value;
+            // Behind a wall, price at the top of what buyers have proven they pay, not at a possibly self-made dip.
+            target = wall ? sales.WallReference!.Value : sales.H!.Value;
             reason = RepriceReason.RecentSales;
             rule = p > 0 ? "board_conflicts_with_sales" : "recent_sales";
             supported = true;
@@ -188,7 +189,7 @@ public static class RepriceRules
             else if (wall && tolerance.HasValue && !filtered.Any(o => SameLot(quantity, o.Quantity)
                 || o.Price <= p && MeetsLotMinimum(quantity, o.Quantity)))
             {
-                target = Math.Min(p - undercut, 2 * target);
+                target = Math.Min(p - undercut, 2 * sales.H!.Value);
                 rule = "off_class_board_capped_by_sales";
             }
         }
