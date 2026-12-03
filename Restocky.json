@@ -13,5 +13,5 @@
     "list"
   ],
   "RepoUrl": "https://github.com/Stwohm/Restocky",
-  "Changelog": "0.3.20.0 — Competition is decided by how much cheaper stock is in front of you, measured in minutes of sales (new setting, default 60). Small cheaper listings that sell in under an hour are ignored; bigger ones, or many small ones adding up, are undercut whatever their size. A seller who stays in front of you across scans is always undercut. Bait notices now say when the price came from recent sales."
+  "Changelog": "0.3.20.1 — A rescan of the same retainer within 30 minutes (e.g. an AutoRetainer pass followed by a manual cycle) no longer counts as the previous scan, so a small cheaper listing is not undercut just because it was seen minutes earlier."
 }
