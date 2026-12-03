@@ -30,7 +30,10 @@ public sealed class QuoteTests
             (_, _) => floor, settings, Now, onDecision: (_, decision, _, _) => d = decision, salesFor: (_, _, _) => sales);
         Assert.Equal(expected, d.NewPrice);
         Assert.Equal(expected != current, d.Apply);
-        Assert.Equal(d.Apply, plan.Actions.Count == 1);
+        if (d.Apply)
+            Assert.Equal(expected, Assert.Single(plan.Actions).UnitPrice);
+        else
+            Assert.Empty(plan.Actions);
         Assert.Equal(restock.Decision.Rule, d.Rule);
         return d;
     }
@@ -83,16 +86,77 @@ public sealed class QuoteTests
     [Fact]
     public void Ice_crystal_follows_the_lot_price_below_H()
     {
-        var d = Both(1000, Board((100, 56), (500, 57), (1000, 58), (1000, 59)),
-            Sales(1000, 78, 78, 78), 57, 55);
-        Assert.Equal(58, d.LotPrice);
+        var d = Both(1000, Board((205, 54), (2000, 56), (480, 57), (1000, 58), (1000, 59)),
+            Sales(1000, 78, 78, 78), 56, 55);
+        Assert.Equal(57, d.LotPrice);
         Assert.Equal(RepriceReason.Undercut, d.Reason);
         Assert.Equal("unsupported_board", d.Rule);
         Assert.False(d.Supported);
     }
 
+    [Fact]
+    public void Raw_larimar_keeps_its_undercut_against_a_42_unit_offer()
+    {
+        var d = Both(99, Board((42, 605), (50, 607), (47, 610), (99, 610), (5, 620)),
+            Sales(99, 752), 604, 604);
+        Assert.False(d.HValid);
+        Assert.Equal(605, d.LotPrice);
+        Assert.Equal(RepriceReason.NoChange, d.Reason);
+    }
+
+    [Fact]
+    public void Spruce_log_keeps_its_undercut_against_a_36_unit_offer()
+    {
+        var d = Both(99, Board((36, 718), (99, 719), (99, 722), (6, 760), (10, 760)),
+            Sales(99, 777, 777, 777), 717, 717);
+        Assert.True(d.HValid);
+        Assert.Equal(718, d.LotPrice);
+        Assert.Equal(RepriceReason.NoChange, d.Reason);
+    }
+
+    [Fact]
+    public void Raw_amber_skips_the_three_unit_offer()
+    {
+        var d = Both(99, Board((3, 730), (99, 750), (99, 750), (99, 750), (99, 750)),
+            SalesSignal.Empty, 749, 729);
+        Assert.Equal(750, d.LotPrice);
+    }
+
+    [Fact]
+    public void Flax_keeps_its_existing_undercut()
+    {
+        var d = Both(99, Board((99, 425), (99, 425), (99, 425), (23, 472), (99, 473)),
+            Sales(99, 473, 473, 473), 424, 424);
+        Assert.Equal(425, d.LotPrice);
+        Assert.Equal(RepriceReason.NoChange, d.Reason);
+        Assert.Equal("unsupported_board", d.Rule);
+        Assert.False(d.Supported);
+    }
+
+    [Fact]
+    public void Wind_crystal_uses_the_single_500_unit_offer()
+    {
+        var d = Both(1000, Board((240, 65), (276, 68), (500, 70), (2280, 70), (2280, 70)),
+            SalesSignal.Empty, 69, 0);
+        Assert.Equal(70, d.LotPrice);
+    }
+
+    [Fact]
+    public void Lightning_crystal_skips_the_110_unit_offer()
+    {
+        var d = Both(1000, Board((110, 51), (1000, 53), (9999, 55)), SalesSignal.Empty, 52, 0);
+        Assert.Equal(53, d.LotPrice);
+    }
+
+    [Fact]
+    public void Ice_cluster_skips_the_77_unit_and_oversized_offers()
+    {
+        var d = Both(1000, Board((77, 49), (4000, 50), (4242, 50), (9999, 51), (1000, 53)),
+            SalesSignal.Empty, 52, 0);
+        Assert.Equal(53, d.LotPrice);
+    }
+
     [Theory]
-    [InlineData("Flax", 99, 424, 425, 473, 3)]
     [InlineData("Fire Cluster", 2000, 33, 34, 29, 1)]
     [InlineData("Windspath Water", 99, 547, 548, 451, 1)]
     public void Unsupported_non_wall_board_keeps_the_existing_undercut(string item, int q, long current,
@@ -124,9 +188,10 @@ public sealed class QuoteTests
     }
 
     [Theory]
+    [InlineData(1)]
     [InlineData(2)]
     [InlineData(3)]
-    public void Lightning_half_lots_and_two_external_buyers_support_recovery(int lots)
+    public void Lightning_lots_and_two_external_buyers_support_recovery(int lots)
     {
         MarketSale[] market = [new(1, false, 2000, 29, Now, "A"), new(1, false, 3333, 39, Now.AddHours(-2), "B"),
             new(1, false, 1001, 40, Now.AddMinutes(-2), "A")];
@@ -168,23 +233,23 @@ public sealed class QuoteTests
     }
 
     [Theory]
-    [InlineData(1000,899,false)]
-    [InlineData(1000,900,true)]
+    [InlineData(1000,299,false)]
+    [InlineData(1000,300,true)]
     [InlineData(1000,1999,true)]
     [InlineData(1000,2000,false)]
-    [InlineData(1000,200,false)]
-    [InlineData(99,89,true)]
+    [InlineData(99,29,false)]
+    [InlineData(99,30,true)]
     [InlineData(99,197,true)]
     [InlineData(99,198,false)]
-    public void Whole_lot_boundaries(int q, int units, bool eligible)
+    public void Lot_boundaries_round_up_and_exclude_double_the_quantity(int q, int units, bool eligible)
         => Assert.Equal(eligible, RepriceRules.SameLot(q, units));
 
     [Theory]
-    [InlineData(501,501,32,32,32)]
-    [InlineData(499,501,32,32,0)]
-    [InlineData(501,501,32,33,0)]
-    public void Half_lots_require_two_qualifying_offers_at_the_same_price(int a, int b, long x, long y, long p)
-        => Assert.Equal(p, RepriceRules.Quote(1000, 0, Board((a,x),(b,y)), 0, new(), SalesSignal.Empty).LotPrice);
+    [InlineData(300, 299, 32, 32, 32)]
+    [InlineData(299, 299, 32, 32, 0)]
+    [InlineData(299, 500, 32, 33, 33)]
+    public void Lot_price_requires_one_eligible_offer_without_combining_quantities(int a, int b, long x, long y, long p)
+        => Assert.Equal(p, RepriceRules.Quote(1000, 0, Board((a, x), (b, y)), 0, new(), SalesSignal.Empty).LotPrice);
 
     [Theory]
     [InlineData(4, 52)]
@@ -254,7 +319,7 @@ public sealed class QuoteTests
         var fallback = Assert.IsType<PlannedAction>(original.ForLocalCrystalVisit(seller, 0));
         Assert.Equal(1000, fallback.Quantity);
         Assert.True(fallback.ResolveRestockPrice);
-        var board = Board((1000,32),(2000,40));
+        var board = Board((599, 32), (2000, 40));
         var small = Both(fallback.Quantity, board, SalesSignal.Empty, 31, 31);
         Assert.Equal(32, small.LotPrice);
 
@@ -277,11 +342,35 @@ public sealed class QuoteTests
     }
 
     [Fact]
-    public void Size_mismatch_uses_valid_H_before_the_weak_board()
+    public void Mythril_ore_undercuts_the_off_class_board_with_valid_H()
     {
-        var d = Both(99, Board((5,900)), Sales(99,590,600,610), 600, 900);
+        var board = Board((18, 499), (15, 580));
+        var d = Both(99, board, Sales(99, 250, 250, 250), 498, 250);
         Assert.Equal(0, d.LotPrice);
-        Assert.Equal("recent_sales", d.Rule);
+        Assert.Equal("off_class_board_capped_by_sales", d.Rule);
+        Assert.True(d.Supported);
+    }
+
+    [Theory]
+    [InlineData(250, 3000, 5, 900, 500, "off_class_board_capped_by_sales")]
+    [InlineData(300, 280, 10, 280, 300, "recent_sales")]
+    [InlineData(300, 301, 10, 400, 300, "off_class_board_capped_by_sales")]
+    public void Valid_H_sets_the_bounds_for_an_off_class_board(long h, long price, int units, long current,
+        long expected, string rule)
+    {
+        var d = Both(99, Board((units, price)), Sales(99, h, h, h), expected, current);
+        Assert.Equal(0, d.LotPrice);
+        Assert.Equal(rule, d.Rule);
+        Assert.True(d.Supported);
+    }
+
+    [Fact]
+    public void Valid_H_uses_the_cheapest_off_class_offer_after_bait_filtering()
+    {
+        var d = Both(99, Board((5, 100), (15, 410), (18, 460)), Sales(99, 300, 300, 300), 407, 300,
+            settings: new() { UndercutGil = 3 });
+        Assert.Equal(410, d.BaitBoundary);
+        Assert.Equal("off_class_board_capped_by_sales", d.Rule);
     }
 
     [Fact]
@@ -343,13 +432,15 @@ public sealed class QuoteTests
         var bait = new BaitMatchOverrides();
         bait.Queue(42, true, 99);
         bait.BeginCycle();
-        foreach (var units in new[] { 89, 99, 197 })
+        foreach (var units in new[] { 30, 99, 197 })
         {
             Assert.Equal(519, prices.ForPlan(42, true, units));
             Assert.True(bait.IncludeBaitForPlan(42, true, units));
             prices.Consume(42, true, units);
             bait.Consume(42, true, units);
         }
+        Assert.Null(prices.ForPlan(42, true, 29));
+        Assert.False(bait.IncludeBaitForPlan(42, true, 29));
         Assert.Null(prices.ForPlan(42, true, 198));
         Assert.False(bait.IncludeBaitForPlan(42, true, 198));
         prices.BeginCycle();

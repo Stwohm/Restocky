@@ -105,13 +105,11 @@ public static class RepriceRules
         _ => r.ToString().ToLowerInvariant(),
     };
 
-    // A standard stack of 99 includes 89 by policy. Other lots use the exact 90% boundary.
     internal static bool SameLot(int q, int units) => q > 0 && units > 0
-        && (10L * units >= 9L * q || q == 99 && units == 89) && units < 2L * q;
+        && 10L * units >= 3L * q && units < 2L * q;
 
-    internal static long LotPrice(IEnumerable<MarketOffer> offers, int q) => offers.GroupBy(o => o.Price)
-        .FirstOrDefault(level => level.Any(o => SameLot(q, o.Quantity))
-            || level.Count(o => o.Quantity * 2L >= q && o.Quantity < 2L * q) >= 2)?.Key ?? 0;
+    internal static long LotPrice(IEnumerable<MarketOffer> offers, int q) =>
+        offers.FirstOrDefault(o => SameLot(q, o.Quantity)).Price;
 
     internal static RepriceDecision Quote(int quantity, long current, IReadOnlyList<MarketOffer> offers,
         long floor, RepriceSettings settings, SalesSignal sales, bool includeBait = false,
@@ -158,6 +156,11 @@ public static class RepriceRules
             reason = RepriceReason.RecentSales;
             rule = p > 0 ? "board_conflicts_with_sales" : "recent_sales";
             supported = true;
+            if (p == 0 && boundary > 0 && boundary - undercut >= target)
+            {
+                target = Math.Min(boundary - undercut, 2 * target);
+                rule = "off_class_board_capped_by_sales";
+            }
         }
         else if (boundary > 0)
         {
