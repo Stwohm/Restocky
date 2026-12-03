@@ -9,6 +9,7 @@ internal sealed class PricingDecisionLog(string path, Action<string> warn)
 {
     // ImGui redraws the same preview every frame. Record each distinct preview when it changes.
     private readonly Dictionary<(string, uint, uint, bool, int), string> previews = new();
+    private const long MaxBytes = 20L * 1024 * 1024;
 
     internal void Append(string intent, uint world, uint item, bool hq, int q, long current, long floor, RepriceDecision d,
         string? retainer = null, int? slot = null, string? outcome = null)
@@ -24,6 +25,9 @@ internal sealed class PricingDecisionLog(string path, Action<string> warn)
         if (preview && previews.GetValueOrDefault(key) == fingerprint) return;
         try
         {
+            // Each row carries the observed board, so keep one rotated generation instead of growing forever.
+            var info = new FileInfo(path);
+            if (info.Exists && info.Length > MaxBytes) File.Move(path, path + ".old", overwrite: true);
             File.AppendAllText(path, JsonSerializer.Serialize(new { utc = DateTime.UtcNow, decision = data }) + Environment.NewLine);
             if (preview) previews[key] = fingerprint;
         }
