@@ -73,6 +73,9 @@ public sealed class ListingRecord
 
     public DateTime? AllaganNoticeUtc { get; set; }
 
+    /// <summary>When a retainer read confirmed an AllaganMarket-only sale: the listing was no longer in its slot.</summary>
+    public DateTime? SaleCheckedUtc { get; set; }
+
     // Fork: authoritative sale history and the transaction identity survive reloads.
     public string? HistoryKey { get; set; }
     public string? BuyerName { get; set; }
@@ -123,6 +126,7 @@ public sealed class ListingTracker(SaleCostConsumer? consumeCost = null)
     public bool Dirty { get; set; }
     internal event Action<ListingRecord>? SaleRecorded;
     internal event Action<ListingRecord, DateTime>? ListingSold;
+    internal event Action<ListingRecord>? SaleReverted;
 
     // A provisional absence is still listed until a sale or a confirmed disappearance.
     internal IEnumerable<ListingRecord> ActiveListings => Records.Where(r => r.Outcome == Active);
@@ -177,11 +181,22 @@ public sealed class ListingTracker(SaleCostConsumer? consumeCost = null)
     {
         var open = Records.Where(r => r.Outcome == Active && r.RetainerKey == retainerKey).ToList();
         var matched = new HashSet<ListingRecord>();
+        // AllaganMarket can announce a sale that did not happen. Until a read shows the slot without the
+        // listing, the same lot at the same price in the same slot means the sale notice was false.
+        var unchecked_ = Records.Where(r => r.RetainerKey == retainerKey && r.Outcome == Sold
+            && r.SoldSource == AllaganMarketSaleSource && r.SaleCheckedUtc == null && r.HistoryKey == null
+            && r.SoldRecordedUtc is { } recorded && recorded <= nowUtc).ToList();
 
         foreach (var l in live)
         {
             var rec = open.FirstOrDefault(r => !matched.Contains(r) && r.Slot == l.Slot && Same(r, l))
                       ?? open.FirstOrDefault(r => !matched.Contains(r) && Same(r, l));
+            if (rec == null && unchecked_.FirstOrDefault(r => r.Slot == l.Slot && Same(r, l) && r.LastPrice == l.UnitPrice) is { } falseSale)
+            {
+                unchecked_.Remove(falseSale);
+                RevertSale(falseSale);
+                rec = falseSale;
+            }
             if (rec == null)
             {
                 rec = new ListingRecord
@@ -218,6 +233,14 @@ public sealed class ListingTracker(SaleCostConsumer? consumeCost = null)
             matched.Add(rec);
         }
 
+        // Same trust rule as a missing listing: a passive empty read may still be loading.
+        if (authoritative || live.Count > 0)
+            foreach (var rec in unchecked_)
+            {
+                rec.SaleCheckedUtc = nowUtc;
+                Dirty = true;
+            }
+
         foreach (var rec in open)
         {
             if (matched.Contains(rec)) continue;
@@ -232,6 +255,20 @@ public sealed class ListingTracker(SaleCostConsumer? consumeCost = null)
             }
             Dirty = true;
         }
+    }
+
+    private void RevertSale(ListingRecord rec)
+    {
+        // ConsumedCost stays: the lot keeps the cost it was assigned and is not charged twice when it really sells.
+        rec.Outcome = Active;
+        rec.EndedUtc = null;
+        rec.SoldTotalGil = 0;
+        rec.SoldRecordedUtc = null;
+        rec.SoldSource = string.Empty;
+        rec.SoldGrossGil = null;
+        rec.AllaganNoticeUtc = null;
+        Dirty = true;
+        SaleReverted?.Invoke(rec);
     }
 
     private static bool Same(ListingRecord r, LiveListing l)

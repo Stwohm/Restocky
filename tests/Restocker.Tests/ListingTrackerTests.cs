@@ -504,6 +504,65 @@ public class ListingTrackerTests
         finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
     }
 
+    [Fact]
+    public void False_allagan_sale_is_reverted_when_the_lot_is_still_in_its_slot()
+    {
+        var t = new ListingTracker();
+        var mythril = new LiveListing(17, 5114, false, 99, 434);
+        var other = new LiveListing(3, 5120, false, 99, 598);
+        t.ObserveRetainer(K, RetainerA, L(other, mythril), Name, T0);
+        var reverted = new List<ListingRecord>();
+        t.SaleReverted += reverted.Add;
+
+        var sold = t.OnAllaganSale(new uint[] { 5114 }, 99, ListingTracker.NetFromGross(42_966), T0.AddMinutes(5));
+        Assert.NotNull(sold);
+        Assert.Equal(ListingTracker.Sold, sold!.Outcome);
+
+        t.ObserveRetainer(K, RetainerA, L(other, mythril), Name, T0.AddMinutes(6));
+
+        var rec = Assert.Single(t.Records, r => r.ItemId == 5114);
+        Assert.Same(sold, rec);
+        Assert.Equal(ListingTracker.Active, rec.Outcome);
+        Assert.Equal(0, rec.SoldTotalGil);
+        Assert.Null(rec.EndedUtc);
+        Assert.Equal(string.Empty, rec.SoldSource);
+        Assert.Same(rec, Assert.Single(reverted));
+    }
+
+    [Fact]
+    public void Confirmed_allagan_sale_is_not_reverted_by_a_relist_at_the_same_price()
+    {
+        var t = new ListingTracker();
+        var mythril = new LiveListing(17, 5114, false, 99, 434);
+        var other = new LiveListing(3, 5120, false, 99, 598);
+        t.ObserveRetainer(K, RetainerA, L(other, mythril), Name, T0);
+        var sold = t.OnAllaganSale(new uint[] { 5114 }, 99, ListingTracker.NetFromGross(42_966), T0.AddMinutes(5))!;
+
+        // The bell read shows the slot empty: the sale is real. Restock then relists the same lot.
+        t.ObserveRetainer(K, RetainerA, L(other), Name, T0.AddMinutes(6));
+        t.ObserveRetainer(K, RetainerA, L(other, mythril), Name, T0.AddMinutes(7));
+
+        Assert.Equal(ListingTracker.Sold, sold.Outcome);
+        Assert.NotNull(sold.SaleCheckedUtc);
+        Assert.Equal(2, t.Records.Count(r => r.ItemId == 5114));
+        Assert.Single(t.Records, r => r.ItemId == 5114 && r.Outcome == ListingTracker.Active && r != sold);
+    }
+
+    [Fact]
+    public void Game_confirmed_sale_is_never_reverted()
+    {
+        var t = new ListingTracker();
+        var mythril = new LiveListing(17, 5114, false, 99, 434);
+        t.ObserveRetainer(K, RetainerA, L(mythril), Name, T0);
+        var sold = t.OnSale(5114, false, 40_818, T0.AddMinutes(5), null);
+        Assert.NotNull(sold);
+
+        t.ObserveRetainer(K, RetainerA, L(mythril), Name, T0.AddMinutes(6));
+
+        Assert.Equal(ListingTracker.Sold, sold!.Outcome);
+        Assert.Equal(2, t.Records.Count);
+    }
+
     [Theory]
     [InlineData("The Twine you put up for sale in the Limsa Lominsa markets has sold for 80,746 gil (after fees).", 80_746)]
     [InlineData("リテイナーに預けたTwineが売れました！　80,746ギルを受け取りました。", 80_746)]

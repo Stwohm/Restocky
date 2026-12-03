@@ -13,5 +13,5 @@
     "list"
   ],
   "RepoUrl": "https://github.com/Stwohm/Restocky",
-  "Changelog": "0.3.20.3 — A repeat seller only counts as a competitor when their listing is a comparable lot (at least 30% of ours). Small piles (e.g. 5 units at 499 in front of a 99-lot, or 200 crystals in front of 1000) are judged by the minutes-of-stock-ahead rule only, so they no longer drag the price down."
+  "Changelog": "0.3.20.4 — A false AllaganMarket sale notice no longer sticks: when the retainer is opened and the same lot is still in its slot at the same price, the sale is reverted and the listing stays active. Restock reports \"no free market slot\" instead of \"could not submit the listing\" when the planned slot is still taken."
 }

@@ -97,6 +97,8 @@ public sealed class Plugin : IDalamudPlugin
             Configuration, Costs.Ledger.Consume);
         Tracker.Tracker.SaleRecorded += sale => Activity.Add("Sale",
             $"{sale.ItemName}{(sale.IsHq ? " (HQ)" : "")} [{sale.RetainerName}] ×{sale.Quantity:N0} · {sale.SoldTotalGil:N0} gil");
+        Tracker.Tracker.SaleReverted += sale => Activity.Add("SaleReverted",
+            $"{sale.ItemName}{(sale.IsHq ? " (HQ)" : "")} [{sale.RetainerName}] ×{sale.Quantity:N0} · still listed, AllaganMarket sale notice was false");
         SaleHistory = new RetainerHistoryCapture(Tracker.Tracker);
         MarketWatcher.CompetitorsObserved += (item, scan) =>
         {

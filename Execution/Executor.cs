@@ -1375,8 +1375,8 @@ public sealed unsafe partial class Executor : IDisposable
                     listingRetried = false;
                     if (!ExecuteDirectListing(action, out var dstSlot))
                     {
-                        log.Warning($"[Restocker] NewListing skip (direct listing failed): item={action.ItemId} hq={action.IsHQ}");
-                        CompleteListing(RestockSkipReason.WriteFailed);
+                        log.Warning($"[Restocker] NewListing skip (direct listing failed): item={action.ItemId} hq={action.IsHQ} noSlot={directListingNoSlot}");
+                        CompleteListing(directListingNoSlot ? RestockSkipReason.NoSlot : RestockSkipReason.WriteFailed);
                         return;
                     }
                     // server 反映を確認するまで次に進まない (race condition で動作不良になるため)
@@ -1669,9 +1669,12 @@ public sealed unsafe partial class Executor : IDisposable
     /// 結局は実機の InventoryManager 全体から item を見つけたら即発火する。
     /// (UI のセクション操作ミスや snapshot stale を吸収するため。)
     /// </summary>
+    private bool directListingNoSlot;
+
     private bool ExecuteDirectListing(PlannedAction action, out int dstSlotOut)
     {
         dstSlotOut = -1;
+        directListingNoSlot = false;
         var im = FFXIVClientStructs.FFXIV.Client.Game.InventoryManager.Instance();
         if (im == null) return false;
 
@@ -1712,7 +1715,12 @@ public sealed unsafe partial class Executor : IDisposable
                         IsHQ = (slot->Flags & InventoryItem.ItemFlags.HighQuality) != 0 });
             }
             dstSlot = new SlotLayout(configuration.SlotPlans.Rows(action.RetainerKey), live).Destination(action.ItemId, action.IsHQ, action.OverflowListing);
-            if (dstSlot < 0) return false;
+            if (dstSlot < 0)
+            {
+                // The planned slot is still taken, e.g. the lot did not really sell. Nothing to submit.
+                directListingNoSlot = true;
+                return false;
+            }
         }
         else
         {
