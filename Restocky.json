@@ -13,5 +13,5 @@
     "list"
   ],
   "RepoUrl": "https://github.com/Stwohm/Restocky",
-  "Changelog": "0.3.19.0 — New pricing core shared by restock, reprice and suggestions. Recent sales are weighted by lot size and exclude your own sales. Only listings of a similar lot size compete (two half-size crystal lots count as one). When the board disagrees with recent sales, the sales price is used; supported prices are no longer blocked by Max drop/raise. Thin markets fall back to 30-day sales, then your last sale, with a chat note. Decisions are logged to pricing-decisions.jsonl."
+  "Changelog": "0.3.19.1 — Recent sales override the board only when the board is a wall (more than Max raise % above sales); otherwise prices follow the board. A cheap listing within 10% of recent sales is no longer treated as bait."
 }
