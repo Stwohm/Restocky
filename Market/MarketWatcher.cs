@@ -68,6 +68,7 @@ public sealed unsafe class MarketWatcher : IDisposable
     /// null のとき (= 自動 fetch 中でない) は通常通り全結果を cache に入れる。</summary>
     private uint? expectedItemId;
     private bool expectedIsHq;
+    private DateTime expectedScanUtc;
 
     public void SetExpectedItem(uint itemId, bool isHq)
     {
@@ -76,6 +77,7 @@ public sealed unsafe class MarketWatcher : IDisposable
             pages.Expect(itemId);
             expectedItemId = itemId;
             expectedIsHq = isHq;
+            expectedScanUtc = DateTime.UtcNow;
             Interlocked.Increment(ref requestGeneration);
         }
     }
@@ -110,7 +112,7 @@ public sealed unsafe class MarketWatcher : IDisposable
         // The network thread can observe a matching page before the framework thread publishes it.
         if (Stream.LastPageFor(itemId) >= comparisonStart || Stream.Overlaps(itemId, evidenceStart)
             || !RecordSearchListings(itemId, [])) return false;
-        emptyThisVisit[itemId] = new LateOfferings();
+        emptyThisVisit[itemId] = new LateOfferings(expectedScanUtc);
         return true;
     }
 
@@ -129,16 +131,17 @@ public sealed unsafe class MarketWatcher : IDisposable
                 return false;
             if (IsOwnRetainer(listing.RetainerId)) continue;
             // The proxy supplies the retainer ID. CharacterName is the mannequin set's character.
-            var offer = new MarketOffer(listing.UnitPrice, $"#{listing.RetainerId:X}", (int)listing.Quantity);
+            var offer = new MarketOffer(listing.UnitPrice, $"#{listing.RetainerId:X}", (int)listing.Quantity) { RetainerId = listing.RetainerId };
             (listing.IsHqItem ? hq : nq).Add(offer);
         }
         if (listings.Length > 0)
         {
-            if (nq.Count == 0 && hq.Count == 0) emptyThisVisit[itemId] = new LateOfferings();
+            if (nq.Count == 0 && hq.Count == 0) emptyThisVisit[itemId] = new LateOfferings(expectedScanUtc);
             else emptyThisVisit.Remove(itemId);
         }
         PublishOffers(itemId, new MarketScan(nq, hq) { WorldId = HomeWorldId,
-            Observation = new(listings.IsEmpty ? "confirmed_empty" : "search_readback", DateTime.UtcNow) }, true);
+            Observation = new(listings.IsEmpty ? "confirmed_empty" : "search_readback", DateTime.UtcNow)
+                { ScanStartedUtc = expectedScanUtc } }, true);
         return true;
     }
 
@@ -251,7 +254,8 @@ public sealed unsafe class MarketWatcher : IDisposable
 
                 if (isOwn) continue;
                 if (price <= 0) continue;
-                var offer = new MarketOffer(price, listing.RetainerName ?? string.Empty, (int)listing.ItemQuantity);
+                var offer = new MarketOffer(price, listing.RetainerName ?? string.Empty, (int)listing.ItemQuantity)
+                    { RetainerId = listing.RetainerId };
                 if (latePage != null) latePage.Add((listing.ListingId, offer with { IsHQ = listing.IsHq }));
                 else if (listing.IsHq) hqPrices.Add(offer);
                 else nqPrices.Add(offer);
@@ -262,10 +266,11 @@ public sealed unsafe class MarketWatcher : IDisposable
             var firstLatePage = late && !repair!.HasPages;
             var scan = late ? repair!.Merge(offerings.RequestId, latePage!, HomeWorldId)
                 : new MarketScan(nqPrices, hqPrices) { WorldId = HomeWorldId,
-                    Observation = new("first_page", DateTime.UtcNow, offerings.RequestId) };
+                    Observation = new("first_page", DateTime.UtcNow, offerings.RequestId)
+                        { ScanStartedUtc = expectedItemId == itemId ? expectedScanUtc : null } };
             if (scan == null) return;
             if (!late && expectedItemId == itemId && nqPrices.Count == 0 && hqPrices.Count == 0)
-                emptyThisVisit[itemId] = new LateOfferings();
+                emptyThisVisit[itemId] = new LateOfferings(expectedScanUtc);
             PublishOffers(itemId, scan, late || expectedItemId == itemId);
             if (late)
             {

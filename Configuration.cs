@@ -53,6 +53,7 @@ public sealed class Configuration : StockTrackingConfiguration, IPluginConfigura
     /// <summary>Do not apply a new price that is more than this % below the current one. 0 = off.</summary>
     public double MaxDropPercent { get; set; } = 30;
     public double MaxRaisePercent { get; set; } = 30;
+    public int AheadToleranceMinutes { get; set; } = 60;
 
     public MatchQualitySettings MatchQuality { get; set; } = new();
 
@@ -160,6 +161,7 @@ public sealed class Configuration : StockTrackingConfiguration, IPluginConfigura
         UndercutGil = undercutGil ?? UndercutGil,
         MaxDropPercent = MaxDropPercent,
         MaxRaisePercent = MaxRaisePercent,
+        AheadToleranceMinutes = AheadToleranceMinutes,
     };
 
     public Language ResolveLanguage(Dalamud.Game.ClientLanguage clientLanguage)

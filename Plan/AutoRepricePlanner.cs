@@ -44,7 +44,8 @@ public static class AutoRepricePlanner
         Func<uint, bool>? marketTimedOut = null,
         Func<uint, bool, int, long?>? reviewedPrice = null,
         Func<uint, bool, int, bool>? reviewedFloor = null,
-        Func<uint, bool, int, SalesSignal>? salesFor = null, Func<BoardObservation?>? observationForPlan = null)
+        Func<uint, bool, int, SalesSignal>? salesFor = null, Func<BoardObservation?>? observationForPlan = null,
+        Func<uint, bool, BoardObservation?, IReadOnlySet<string>?>? previousSellers = null)
     {
         var result = new Result();
         foreach (var l in listings)
@@ -53,10 +54,11 @@ public static class AutoRepricePlanner
             var offers = held ? null : competitors(l.ItemId, l.IsHQ);
             var reviewed = reviewedPrice?.Invoke(l.ItemId, l.IsHQ, l.Quantity);
             var floorReviewed = reviewedFloor?.Invoke(l.ItemId, l.IsHQ, l.Quantity) == true;
+            var observation = offers == null ? null : observationForPlan?.Invoke();
             var d = RepriceRules.Quote(l.Quantity, l.UnitPrice, offers ?? [], floorFor(l.ItemId, l.IsHQ), settings,
                 held ? SalesSignal.Empty : salesFor?.Invoke(l.ItemId, l.IsHQ, l.Quantity) ?? SalesSignal.Empty,
-                !held && includeBaitForPlan?.Invoke(l.ItemId, l.IsHQ, l.Quantity) == true, reviewed, floorReviewed, held);
-            if (offers != null) d = d with { Observation = observationForPlan?.Invoke() };
+                !held && includeBaitForPlan?.Invoke(l.ItemId, l.IsHQ, l.Quantity) == true, reviewed, floorReviewed, held,
+                previousSellers?.Invoke(l.ItemId, l.IsHQ, observation)) with { Observation = observation };
             if (held) result.HeldCount++;
             if (offers == null && d.Reason == RepriceReason.NoCompetitor)
                 d = d with { Reason = marketTimedOut?.Invoke(l.ItemId) == true ? RepriceReason.NoData : RepriceReason.Error };
@@ -64,7 +66,7 @@ public static class AutoRepricePlanner
             var dropped = d.MatchedBait ? [] : BaitFinder.Dropped(offers ?? [], d.BaitBoundary);
             if (dropped.Count > 0)
             {
-                var notice = new BaitNotice(l.ItemId, l.IsHQ, retainerName, dropped, d.LowestCompetitor, l.Quantity);
+                var notice = BaitNotice.FromQuote(l.ItemId, l.IsHQ, retainerName, dropped, d);
                 if (notice.MatchPrice > 0) result.BaitPrices[(l.Slot, l.ItemId, l.IsHQ)] = notice.MatchPrice;
                 if (!result.Baits.Exists(b => b.ItemId == l.ItemId && b.IsHq == l.IsHQ && b.Quantity == l.Quantity))
                     result.Baits.Add(notice);

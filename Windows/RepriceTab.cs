@@ -383,9 +383,11 @@ public sealed class RepriceTab
                 : marketCache.HasDataSince(listing.ItemId, since) && scan.Value.UpdatedUtc >= since);
             var floor = configuration.EffectiveFloorFor(listing.ItemId, listing.IsHQ, costLedger);
             var offers = !held && freshData ? scan!.Value.Scan.Competitors(listing.IsHQ, matchQuality) : [];
+            var observation = freshData ? scan?.Scan.Observation : null;
             var decision = RepriceRules.Quote(listing.Quantity, listing.UnitPrice, offers, floor.Price, settings,
                 sameWorld && !held ? Plugin.Instance.SalesFor(listing.ItemId, listing.IsHQ, listing.Quantity, now) : SalesSignal.Empty,
-                held: held) with { Observation = freshData ? scan?.Scan.Observation : null };
+                held: held, previousCheaperSellers: Plugin.Instance.PreviousCheaperSellers(listing.ItemId, listing.IsHQ, observation, now))
+                with { Observation = observation };
             if (!freshData && decision.Reason == RepriceReason.NoCompetitor)
                 decision = decision with { Reason = timedOut ? RepriceReason.NoData : RepriceReason.Error };
             Plugin.Instance.RecordQuote("prefill", listing.ItemId, listing.IsHQ, listing.Quantity, listing.UnitPrice, floor.Price, decision, snap.Key, listing.ListingIndex);
@@ -435,12 +437,9 @@ public sealed class RepriceTab
             var competitor = MarketOfferFormat.RepriceCompetitor(offers, matchQuality, lowest);
             if (dropped.Count > 0 && !configuration.IsHeld(listing.ItemId, listing.IsHQ))
             {
-                var notice = new BaitNotice(listing.ItemId, listing.IsHQ, snap.RetainerName, dropped, lowest, listing.Quantity);
+                var notice = BaitNotice.FromQuote(listing.ItemId, listing.IsHQ, snap.RetainerName, dropped, decision);
                 if (notice.MatchPrice > 0) baitPrices[baitKey] = notice.MatchPrice;
-                if (reportedBaits.Add(BaitFinder.Key(notice)))
-                {
-                    executor.ChatEvents.Add(ChatSummary.Bait(notice));
-                }
+                if (reportedBaits.Add(BaitFinder.Key(notice))) executor.ReportBait(notice);
             }
             if (decision.Reason == RepriceReason.NoCompetitor)
             {

@@ -10,7 +10,7 @@ using Restocker.Market;
 namespace Restocker.Execution;
 
 internal enum RunMode { Full, Auto, AutoRetainer, Restock, FullPrefill, Apply }
-internal enum RunEntryKind { Repriced, Kept, Held, Guarded, NoData, Restocked, RestockSkipped, TopUp, Error, Planned }
+internal enum RunEntryKind { Repriced, Kept, Held, Guarded, NoData, Restocked, RestockSkipped, TopUp, Error, Planned, Bait }
 
 internal sealed record RunEntry(string Retainer, RunEntryKind Kind, string Detail, bool HitFloor = false)
 {
@@ -112,9 +112,10 @@ internal sealed class RunReportHistory
         activity?.Invoke("Cycle", $"{Strings.RunModeLabel(mode)} started");
     }
 
-    public void Add(RunEntry entry)
+    public void Add(RunEntry entry, bool logActivity = true)
     {
-        activity?.Invoke(entry.Kind.ToString(), string.IsNullOrEmpty(entry.Retainer) ? entry.Detail : $"[{entry.Retainer}] {entry.Detail}");
+        if (logActivity)
+            activity?.Invoke(entry.Kind.ToString(), string.IsNullOrEmpty(entry.Retainer) ? entry.Detail : $"[{entry.Retainer}] {entry.Detail}");
         if (active is { } run) run.Entries.Add(entry);
     }
 

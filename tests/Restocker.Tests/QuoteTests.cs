@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using Restocker.Common;
 using Restocker.Market;
 using Restocker.Data;
 using Restocker.Plan;
@@ -20,16 +21,19 @@ public sealed class QuoteTests
 
     // Check both normal entry points against the same snapshot.
     private static RepriceDecision Both(int q, MarketOffer[] board, SalesSignal sales, long expected, long current,
-        long floor = 0, RepriceSettings? settings = null)
+        long floor = 0, RepriceSettings? settings = null, bool? apply = null,
+        IReadOnlySet<string>? previousSellers = null)
     {
         settings ??= new();
-        var restock = RestockPricing.Resolve(q, new(board, []), null, Now, 6, false, true, floor, settings, sales);
+        var restock = RestockPricing.Resolve(q, new(board, []), null, Now, 6, false, true, floor, settings, sales,
+            previousSellers: _ => previousSellers);
         Assert.Equal(expected, restock.UnitPrice);
         RepriceDecision d = default;
         var plan = AutoRepricePlanner.Plan("key", "seller", [new(0, 1, false, q, current)], (_, _) => board,
-            (_, _) => floor, settings, Now, onDecision: (_, decision, _, _) => d = decision, salesFor: (_, _, _) => sales);
+            (_, _) => floor, settings, Now, onDecision: (_, decision, _, _) => d = decision, salesFor: (_, _, _) => sales,
+            previousSellers: (_, _, _) => previousSellers);
         Assert.Equal(expected, d.NewPrice);
-        Assert.Equal(expected != current, d.Apply);
+        Assert.Equal(apply ?? (expected != current), d.Apply);
         if (d.Apply)
             Assert.Equal(expected, Assert.Single(plan.Actions).UnitPrice);
         else
@@ -84,12 +88,12 @@ public sealed class QuoteTests
     }
 
     [Fact]
-    public void Ice_crystal_follows_the_lot_price_below_H()
+    public void Ice_crystal_counts_an_oversized_offer_below_H()
     {
         var d = Both(1000, Board((205, 54), (2000, 56), (480, 57), (1000, 58), (1000, 59)),
-            Sales(1000, 78, 78, 78), 56, 55);
-        Assert.Equal(57, d.LotPrice);
-        Assert.Equal(RepriceReason.Undercut, d.Reason);
+            Sales(1000, 78, 78, 78), 55, 55);
+        Assert.Equal(56, d.LotPrice);
+        Assert.Equal(RepriceReason.NoChange, d.Reason);
         Assert.Equal("unsupported_board", d.Rule);
         Assert.False(d.Supported);
     }
@@ -105,13 +109,13 @@ public sealed class QuoteTests
     }
 
     [Fact]
-    public void Spruce_log_keeps_its_undercut_against_a_36_unit_offer()
+    public void Spruce_log_ignores_a_36_unit_offer_when_an_hour_of_sales_is_49_point_5_units()
     {
         var d = Both(99, Board((36, 718), (99, 719), (99, 722), (6, 760), (10, 760)),
-            Sales(99, 777, 777, 777), 717, 717);
+            Sales(99, 777, 777, 777), 718, 717);
         Assert.True(d.HValid);
-        Assert.Equal(718, d.LotPrice);
-        Assert.Equal(RepriceReason.NoChange, d.Reason);
+        Assert.Equal(719, d.LotPrice);
+        Assert.Equal(RepriceReason.Undercut, d.Reason);
     }
 
     [Fact]
@@ -188,10 +192,10 @@ public sealed class QuoteTests
     }
 
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    public void Lightning_lots_and_two_external_buyers_support_recovery(int lots)
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    [InlineData(3, true)]
+    public void Lightning_recovery_needs_enough_stock_and_two_external_buyers(int lots, bool supported)
     {
         MarketSale[] market = [new(1, false, 2000, 29, Now, "A"), new(1, false, 3333, 39, Now.AddHours(-2), "B"),
             new(1, false, 1001, 40, Now.AddMinutes(-2), "A")];
@@ -199,7 +203,9 @@ public sealed class QuoteTests
         var sales = SalesSignal.Calculate(1, false, 2000, market, [own], Now);
         Assert.DoesNotContain(sales.Recent, s => s.UnitPrice == 29);
         Assert.False(sales.Valid);
-        Assert.True(Both(2000, Enumerable.Repeat(new MarketOffer(40, "R", 1001), lots).ToArray(), sales, 39, 29).Supported);
+        var d = Both(2000, Enumerable.Repeat(new MarketOffer(40, "R", 1001), lots).ToArray(), sales, 39, 29, apply: supported);
+        Assert.Equal(supported, d.Supported);
+        Assert.Equal(supported ? RepriceReason.Undercut : RepriceReason.MaxRaise, d.Reason);
     }
 
     [Fact]
@@ -330,25 +336,146 @@ public sealed class QuoteTests
         Assert.Equal(40, large.LotPrice);
     }
 
-    [Fact]
-    public void Demand_can_support_a_board_move_even_when_it_conflicts_with_valid_H()
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    public void Demand_supports_a_board_move_after_stock_crosses_tolerance(int lots, bool demandSupported)
     {
         var history = Enumerable.Range(1, 6).Select(i => new MarketSale(1, false, 99, 500, Now.AddHours(-i), $"prior{i}"))
             .Concat([new(1, false, 50, 900, Now, "A"), new(1, false, 50, 905, Now, "B")]);
         var signal = SalesSignal.Calculate(1, false, 99, history, [], Now);
         Assert.Equal(500, signal.H);
         Assert.True(signal.Valid);
-        Assert.True(Both(99, Board((99,900)), signal, 899, 500).DemandSupported);
+        var board = Enumerable.Repeat(new MarketOffer(900, "R", 99), lots).ToArray();
+        var d = Both(99, board, signal, 899, 500);
+        Assert.Equal(demandSupported, d.DemandSupported);
+        Assert.Equal(demandSupported ? "supported_board" : "off_class_board_capped_by_sales", d.Rule);
     }
 
     [Fact]
     public void Mythril_ore_undercuts_the_off_class_board_with_valid_H()
     {
         var board = Board((18, 499), (15, 580));
-        var d = Both(99, board, Sales(99, 250, 250, 250), 498, 250);
-        Assert.Equal(0, d.LotPrice);
+        var sales = SalesSignal.Calculate(1, false, 99,
+            new[] { 0, 1, 15 }.Select(h => new MarketSale(1, false, 64, 250, Now.AddHours(-h), $"buyer{h}")), [], Now);
+        var d = Both(99, board, sales, 498, 250);
+        Assert.Equal(12.8m, d.Velocity);
+        Assert.Equal(499, d.LotPrice);
         Assert.Equal("off_class_board_capped_by_sales", d.Rule);
         Assert.True(d.Supported);
+    }
+
+    [Theory]
+    [InlineData(18, 99)]
+    [InlineData(198, 15)]
+    public void A_comparable_wall_or_an_oversized_trigger_keeps_the_recent_sales_price(int firstUnits, int nextUnits)
+    {
+        var d = Both(99, Board((firstUnits, 499), (nextUnits, 580)),
+            Sales(99, 250, 250, 250) with { Velocity = 12.8m }, 250, 499);
+        Assert.Equal(499, d.LotPrice);
+        Assert.Equal("board_conflicts_with_sales", d.Rule);
+    }
+
+    [Theory]
+    [InlineData("Raw Amber", 99, 11, 750, 3)]
+    [InlineData("Raw Larimar", 99, 15, 605, 0)]
+    [InlineData("Spruce Log", 99, 15, 718, 0)]
+    [InlineData("Fire Crystal", 1000, 500, 55, 0)]
+    [InlineData("Fire Crystal accumulation", 1000, 500, 52, 400)]
+    [InlineData("6000-unit lot", 6000, 500, 50, 0)]
+    public void Competes_against_the_first_price_crossing_one_hour_of_sales(string item, int q, int velocity,
+        long competitor, long ahead)
+    {
+        var board = item switch
+        {
+            "Raw Amber" => Board((3, 730), (99, 750), (99, 750), (99, 750), (99, 750)),
+            "Raw Larimar" => Board((42, 605), (50, 607), (47, 610), (99, 610)),
+            "Spruce Log" => Board((36, 718), (99, 719), (99, 722)),
+            "Fire Crystal" => Board((4000, 55), (2000, 58), (3333, 58)),
+            "Fire Crystal accumulation" => Board((200, 50), (200, 51), (300, 52), (1000, 53)),
+            _ => Board((2999, 50), (2999, 51)),
+        };
+        var d = Both(q, board, SalesSignal.Empty with { Velocity = velocity }, competitor - 1, 0);
+        Assert.Equal(competitor, d.LotPrice);
+        Assert.Equal(velocity, d.Tolerance);
+        Assert.Equal(ahead, d.AheadUnits);
+        Assert.Equal(60m * ahead / velocity, d.AheadMinutes);
+        Assert.Equal("tolerance", d.Trigger);
+        Assert.Null(d.RepeatSeller);
+    }
+
+    [Fact]
+    public void Majestic_polish_one_unit_is_more_than_one_hour_of_sales()
+    {
+        var sales = SalesSignal.Calculate(1, false, 1,
+            new[] { 0, 1, 25 }.Select(h => new MarketSale(1, false, 1, 59_943, Now.AddHours(-h), $"buyer{h}")), [], Now);
+        var d = Both(1, Board((1, 59_942), (1, 150_000)), sales, 59_941, 59_943);
+        Assert.Equal(0.12m, d.Velocity);
+        Assert.Equal(59_942, d.LotPrice);
+    }
+
+    [Theory]
+    [InlineData(1, 730, "repeat_seller", "Ali")]
+    [InlineData(3, 730, "repeat_seller", "Ali")]
+    [InlineData(4, 750, "tolerance", null)]
+    public void Raw_amber_counts_a_previously_cheaper_seller_until_the_scan_expires(int hours,
+        long competitor, string trigger, string? seller)
+    {
+        MarketOffer[] board = [new(730, "Ali", 3), new(750, "B", 99), new(750, "B", 99), new(750, "B", 99), new(750, "B", 99)];
+        var history = new AheadStockHistory();
+        history.Record(5, 1, false, Now.AddHours(-hours), 749, board);
+        history.Record(5, 1, false, Now, 749, board);
+        var d = Both(99, board, SalesSignal.Empty with { Velocity = 11 }, competitor - 1, 749,
+            previousSellers: history.PreviousSellers(5, 1, false, Now, Now));
+        Assert.Equal(competitor, d.LotPrice);
+        Assert.Equal(trigger, d.Trigger);
+        Assert.Equal(seller, d.RepeatSeller);
+    }
+
+    [Fact]
+    public void Raw_amber_applies_a_custom_thirty_minute_tolerance()
+    {
+        var d = Both(99, Board((6, 730), (99, 750)), SalesSignal.Empty with { Velocity = 11 }, 729, 749,
+            settings: new() { AheadToleranceMinutes = 30 });
+        Assert.Equal(5.5m, d.Tolerance);
+        Assert.Equal(730, d.LotPrice);
+    }
+
+    [Fact]
+    public void Stock_equal_to_the_tolerance_leaves_p_zero_and_keeps_the_filtered_board_for_fallback()
+    {
+        var board = Board((80, 100), (5, 500), (6, 510));
+        var d = Both(99, board, Sales(99, 300, 300, 300) with { Velocity = 11 }, 499, 300);
+        Assert.Equal(500, d.BaitBoundary);
+        Assert.Equal(0, d.LotPrice);
+        Assert.Equal(11, d.AheadUnits);
+        Assert.Equal(60, d.AheadMinutes);
+        Assert.Null(d.Trigger);
+    }
+
+    [Fact]
+    public void Two_sales_keep_the_old_lot_rule_even_with_a_repeat_seller()
+    {
+        var d = Both(99, Board((3, 730), (99, 750)), Sales(99, 750, 750), 749, 729,
+            previousSellers: new HashSet<string> { "rival" });
+        Assert.Null(d.Velocity);
+        Assert.Null(d.Tolerance);
+        Assert.Null(d.AheadMinutes);
+        Assert.Equal(750, d.LotPrice);
+        Assert.Equal(3, d.AheadUnits);
+        Assert.Equal("lot_rule", d.Trigger);
+    }
+
+    [Fact]
+    public void Dense_aluminum_bait_notice_names_recent_sales_in_chat_and_runs()
+    {
+        var board = Board((5, 499), (6, 587), (99, 987), (99, 1091));
+        var d = Both(99, board, Sales(99, 592, 592, 592), 592, 987);
+        var notice = BaitNotice.FromQuote(1, false, "Retainer", BaitFinder.Dropped(board, d.BaitBoundary), d);
+        Assert.Equal(987, notice.RealLowest);
+        Assert.Equal(2, notice.Baits.Count);
+        Assert.Contains("priced from recent sales 592", BaitFinder.Format("Dense Aluminum Ore", notice));
+        Assert.Contains("priced from recent sales 592", ChatSummary.Bait(notice).Detail);
     }
 
     [Theory]
@@ -467,6 +594,12 @@ public sealed class QuoteTests
             Assert.Equal(999, data.GetProperty("p").GetInt64());
             Assert.Equal(610, data.GetProperty("H").GetInt64());
             Assert.True(data.GetProperty("HValid").GetBoolean());
+            Assert.Equal(0.5m, data.GetProperty("velocity").GetDecimal());
+            Assert.Equal(0.5m, data.GetProperty("tolerance").GetDecimal());
+            Assert.Equal(0, data.GetProperty("aheadUnits").GetInt64());
+            Assert.Equal(0, data.GetProperty("aheadMinutes").GetDecimal());
+            Assert.Equal("tolerance", data.GetProperty("trigger").GetString());
+            Assert.Equal(JsonValueKind.Null, data.GetProperty("repeatSeller").ValueKind);
             Assert.Equal("board_conflicts_with_sales", data.GetProperty("rule").GetString());
         }
         finally { File.Delete(file); }

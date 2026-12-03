@@ -13,7 +13,7 @@ internal record ChatGroup(string Title, List<ChatLine> Lines);
 internal static class ChatSummary
 {
     internal static ChatEvent Bait(BaitNotice bait)
-        => new(ChatCategory.Bait, $"{bait.Baits.Count} offer(s) from {bait.Baits.Min(b => b.Price):N0} · used {bait.RealLowest:N0}",
+        => new(ChatCategory.Bait, $"{bait.Baits.Count} offer(s) from {bait.Baits.Min(b => b.Price):N0} · {bait.SalesDetail ?? $"used {bait.RealLowest:N0}"}",
             bait.ItemId, bait.IsHq, bait.Retainer, Match: bait.MatchPrice > 0, Quantity: bait.Quantity);
 
     public static IEnumerable<ChatGroup> Format(IEnumerable<ChatEvent> events)

@@ -217,7 +217,7 @@ public sealed unsafe partial class Executor
             var dropped = BaitFinder.Dropped(price.Decision.Offers ?? [], price.Decision.BaitBoundary);
             if (dropped.Count > 0 && !configuration.IsHeld(action.ItemId, action.IsHQ))
             {
-                var bait = new BaitNotice(action.ItemId, action.IsHQ, CurrentJob.RetainerName, dropped, price.Decision.LowestCompetitor, action.Quantity);
+                var bait = BaitNotice.FromQuote(action.ItemId, action.IsHQ, CurrentJob.RetainerName, dropped, price.Decision);
                 if (bait.MatchPrice > 0)
                     LastBaitPricesFor(action.RetainerKey)[(slot, action.ItemId, action.IsHQ)] = bait.MatchPrice;
                 if (reportedBaits.Add(BaitFinder.Key(bait))) ReportBait(bait);

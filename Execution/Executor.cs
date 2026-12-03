@@ -1109,7 +1109,8 @@ public sealed unsafe partial class Executor : IDisposable
             baitMatches.IncludeBaitForPlan,
             MarketFetchTimedOut,
             PriceMatches.ForPlan, PriceMatches.ReviewedFloor,
-            (item, hq, q) => Plugin.Instance.SalesFor(item, hq, q, now), () => observation);
+            (item, hq, q) => Plugin.Instance.SalesFor(item, hq, q, now), () => observation,
+            (item, hq, scan) => Plugin.Instance.PreviousCheaperSellers(item, hq, scan, now));
 
         if (correction)
         {
@@ -1151,7 +1152,7 @@ public sealed unsafe partial class Executor : IDisposable
         skippedSummaryRows[row] = GuardEvent(row.ItemId, row.Hq, row.Retainer, row.OldPrice, row.NewPrice, row.Reason, row.ClampedFloor, row.Qty, row.WeakEvidence);
     }
 
-    private void ReportBait(BaitNotice bait)
+    internal void ReportBait(BaitNotice bait)
     {
         var name = Plugin.DataManager.GetExcelSheet<Lumina.Excel.Sheets.Item>().TryGetRow(bait.ItemId, out var row)
             ? row.Name.ExtractText() : $"#{bait.ItemId}";
@@ -1159,6 +1160,7 @@ public sealed unsafe partial class Executor : IDisposable
         log.Information($"[Restocker] {msg}");
         ChatEvents.Add(ChatSummary.Bait(bait));
         Plugin.Instance.Activity.Add("Bait", msg);
+        RunHistory?.Add(new RunEntry(bait.Retainer, RunEntryKind.Bait, msg), logActivity: false);
     }
 
     private string ActiveRetainerKey()

@@ -43,6 +43,19 @@ public static class Strings
 
     // Fork: manual prefill and Apply show the same warning for the proposed change.
     public static string MaxRaiseSetting => T("Max raise % per change (0 = off)", "1回の値上げ上限 %（0で無効）", "Max. Erhöhung pro Änderung in % (0 = aus)", "Hausse maximale par changement en % (0 = désactivé)", "每次涨价上限 %（0 = 关闭）", "1회 가격 인상 한도 % (0 = 끄기)");
+    public static string AheadToleranceSetting => T("Cheaper stock tolerance (minutes of sales)", "安い在庫の許容範囲（販売時間・分）",
+        "Toleranz für günstigeren Bestand (Verkaufsminuten)", "Tolérance pour le stock moins cher (minutes de ventes)",
+        "低价库存容忍度（销售分钟数）", "저가 재고 허용 범위 (판매 시간, 분)");
+    public static string AheadToleranceHint => T(
+        "Cheaper stock smaller than this many minutes of sales is not undercut. A seller cheaper than you in the previous scan always counts.",
+        "販売実績でこの分数に満たない安い在庫には値下げで対抗しません。前回の取得時に自分より安かった出品者は常に対象です。",
+        "Günstigerer Bestand unter dieser Anzahl an Verkaufsminuten wird nicht unterboten. Wer bei der letzten Abfrage günstiger war als du, zählt immer.",
+        "Restocky ne baisse pas son prix pour passer sous un stock moins cher qui représente moins de minutes de ventes que ce seuil. Un vendeur moins cher que vous lors du dernier relevé compte toujours.",
+        "低价库存不足此分钟数的销量时，不会压价。上次扫描时比你便宜的卖家始终计入。",
+        "이 시간 동안의 판매량보다 적은 저가 재고에는 가격을 낮추지 않습니다. 이전 조회에서 내 가격보다 저렴했던 판매자는 항상 고려합니다.");
+    internal static string BaitPricedFromSales => T("priced from recent sales {0:N0}", "直近の販売実績 {0:N0} から価格を設定",
+        "Preis nach jüngsten Verkäufen von {0:N0}", "prix fondé sur les ventes récentes à {0:N0}",
+        "按近期成交价 {0:N0} 定价", "최근 판매가 {0:N0} 기준으로 책정");
     public static string AutoCostFloorSetting => T("Automatic floor from purchase cost", "購入原価から最低価格を自動設定", "Automatischer Mindestpreis aus Einkaufskosten", "Prix plancher automatique selon le coût d’achat", "按购入成本自动设置底价", "구매 원가 기준 자동 최저가");
     public static string MatchQuality => T("Match quality", "同じ品質で比較", "Qualität abgleichen", "Même qualité", "匹配品质", "동일 품질 비교");
     public static string MatchQualityDefault => T("Match quality by default", "既定で同じ品質のみ比較", "Standardmäßig gleiche Qualität vergleichen", "Comparer la même qualité par défaut", "默认只比较相同品质", "기본적으로 동일 품질만 비교");

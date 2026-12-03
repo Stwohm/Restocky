@@ -19,7 +19,9 @@ internal sealed class PricingDecisionLog(string path, Action<string> warn)
             baitBoundary = d.BaitBoundary, d.H, d.HValid, d.H30, own = d.Own, rule = d.Rule ?? RepriceRules.ReasonCode(d.Reason),
             reason = RepriceRules.ReasonCode(d.Reason), target = d.NewPrice, apply = d.Apply, weak = d.Weak, supported = d.Supported,
             d.PurchaseGroups, d.KnownBuyers, d.OwnSalesRemoved, d.DemandSupported, offers = d.Offers, observation = d.Observation,
-            matchedPrice = d.MatchedPrice, matchedBait = d.MatchedBait };
+            matchedPrice = d.MatchedPrice, matchedBait = d.MatchedBait,
+            velocity = d.Velocity, tolerance = d.Tolerance, aheadUnits = d.AheadUnits, aheadMinutes = d.AheadMinutes,
+            trigger = d.Trigger, repeatSeller = d.RepeatSeller };
         var preview = intent == "stock_preview";
         var fingerprint = preview ? JsonSerializer.Serialize(data) : "";
         if (preview && previews.GetValueOrDefault(key) == fingerprint) return;

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json.Serialization;
 
 namespace Restocker.Market;
 
@@ -8,6 +9,10 @@ namespace Restocker.Market;
 public readonly record struct MarketOffer(long Price, string Seller, int Quantity)
 {
     public bool IsHQ { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ulong RetainerId { get; init; }
+    [JsonIgnore]
+    internal string SellerKey => RetainerId != 0 ? $"#{RetainerId:X}" : Seller;
 }
 
 public static class MarketOfferFormat
@@ -38,7 +43,12 @@ public static class MarketOfferFormat
     }
 }
 
-public sealed record BoardObservation(string Scope, DateTime Utc, int? Request = null);
+public sealed record BoardObservation(string Scope, DateTime Utc, int? Request = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTime? ScanStartedUtc { get; init; }
+    internal DateTime ScanUtc => ScanStartedUtc ?? Utc;
+}
 
 /// <summary>One home-world response. Every pricing view uses offers from the same scan.</summary>
 public sealed class MarketScan

@@ -46,6 +46,7 @@ public sealed class RepriceSettings
     /// <summary>Skip when the new price is more than this % below the current price. 0 disables.</summary>
     public double MaxDropPercent { get; init; } = 30;
     public double MaxRaisePercent { get; init; } = 30;
+    public int AheadToleranceMinutes { get; init; } = 60;
 
     public int OutlierMaxGroupSize { get; init; } = 2;
     public double OutlierGapRatio { get; init; } = 1.5;
@@ -79,6 +80,19 @@ public readonly record struct RepriceDecision(
     internal bool MatchedBait { get; init; }
     internal bool MatchedPrice { get; init; }
     internal long ClampedFloor { get; init; }
+    internal decimal? Velocity { get; init; }
+    internal decimal? Tolerance { get; init; }
+    internal long AheadUnits { get; init; }
+    internal decimal? AheadMinutes { get; init; }
+    internal string? Trigger { get; init; }
+    internal string? RepeatSeller { get; init; }
+    internal long? BaitSalesBasis => Rule switch
+    {
+        "board_conflicts_with_sales" or "recent_sales" or "off_class_board_capped_by_sales" => H,
+        "off_class_board_guarded_by_h30" or "sales_30d" => H30,
+        "own_sale_30d" => Own,
+        _ => null,
+    };
 }
 
 /// <summary>
@@ -105,27 +119,33 @@ public static class RepriceRules
         _ => r.ToString().ToLowerInvariant(),
     };
 
-    internal static bool SameLot(int q, int units) => q > 0 && units > 0
-        && 10L * units >= 3L * q && units < 2L * q;
+    private static bool MeetsLotMinimum(int q, int units) => q > 0 && 10L * units >= 3L * q;
+
+    internal static bool SameLot(int q, int units) => MeetsLotMinimum(q, units) && units < 2L * q;
 
     internal static long LotPrice(IEnumerable<MarketOffer> offers, int q) =>
         offers.FirstOrDefault(o => SameLot(q, o.Quantity)).Price;
 
     internal static RepriceDecision Quote(int quantity, long current, IReadOnlyList<MarketOffer> offers,
         long floor, RepriceSettings settings, SalesSignal sales, bool includeBait = false,
-        long? reviewedPrice = null, bool reviewedFloor = false, bool held = false)
+        long? reviewedPrice = null, bool reviewedFloor = false, bool held = false,
+        IReadOnlySet<string>? previousCheaperSellers = null)
     {
-        var result = Choose(quantity, current, offers, floor, settings, sales, includeBait, reviewedPrice, reviewedFloor, held);
+        var tolerance = sales.Velocity * Math.Max(0, settings.AheadToleranceMinutes) / 60;
+        var result = Choose(quantity, current, offers, floor, settings, sales, includeBait, reviewedPrice, reviewedFloor,
+            held, tolerance, previousCheaperSellers);
         return result with
         {
             Quantity = quantity, H = sales.H, HValid = sales.Valid, H30 = sales.H30, Own = sales.Own, Offers = offers,
-            PurchaseGroups = sales.Groups, KnownBuyers = sales.KnownBuyers, OwnSalesRemoved = sales.MatchedOwn
+            PurchaseGroups = sales.Groups, KnownBuyers = sales.KnownBuyers, OwnSalesRemoved = sales.MatchedOwn,
+            Velocity = sales.Velocity, Tolerance = tolerance,
+            AheadMinutes = sales.Velocity is > 0 ? 60 * result.AheadUnits / sales.Velocity : null
         };
     }
 
     private static RepriceDecision Choose(int quantity, long current, IReadOnlyList<MarketOffer> offers,
         long floor, RepriceSettings settings, SalesSignal sales, bool includeBait,
-        long? reviewedPrice, bool reviewedFloor, bool held)
+        long? reviewedPrice, bool reviewedFloor, bool held, decimal? tolerance, IReadOnlySet<string>? previousCheaperSellers)
     {
         if (held) return new(current, false, RepriceReason.Held, 0);
         if (quantity <= 0 || floor > uint.MaxValue) return new(current, false, RepriceReason.Error, 0);
@@ -133,10 +153,13 @@ public static class RepriceRules
         var boundary = LowestPriceResolver.Pick(board.Select(o => o.Price).ToArray(), settings.OutlierMaxGroupSize, settings.OutlierGapRatio);
         if (board.Length > 0 && sales.BaitReference is { } reference && board[0].Price * 10m >= reference * 9m)
             boundary = board[0].Price;
-        var p = LotPrice(board.Where(o => o.Price >= boundary), quantity);
+        var filtered = board.Where(o => o.Price >= boundary).ToArray();
         var bait = includeBait ? LotPrice(board.Where(o => o.Price < boundary), quantity) : 0;
         var matchedBait = bait > 0;
-        if (matchedBait) p = bait;
+        var (p, trigger, repeatSeller) = matchedBait
+            ? (bait, "lot_rule", null)
+            : Competitor(filtered, quantity, tolerance, previousCheaperSellers);
+        var aheadUnits = filtered.TakeWhile(o => p == 0 || o.Price < p).Sum(o => (long)o.Quantity);
         var undercut = Math.Max(0, settings.UndercutGil);
         var demand = p > 0 && sales.Supports(p, quantity);
         var supported = !matchedBait && p > 0 && (sales.Valid && SalesSignal.Within(p, sales.H!.Value) || demand);
@@ -161,6 +184,13 @@ public static class RepriceRules
                 target = Math.Min(boundary - undercut, 2 * target);
                 rule = "off_class_board_capped_by_sales";
             }
+            // The off-class cap still applies when only small stacks triggered and no comparable lot forms a wall.
+            else if (wall && tolerance.HasValue && !filtered.Any(o => SameLot(quantity, o.Quantity)
+                || o.Price <= p && MeetsLotMinimum(quantity, o.Quantity)))
+            {
+                target = Math.Min(p - undercut, 2 * target);
+                rule = "off_class_board_capped_by_sales";
+            }
         }
         else if (boundary > 0)
         {
@@ -179,7 +209,7 @@ public static class RepriceRules
             reason = RepriceReason.WeakEvidence;
             rule = sales.H30.HasValue ? "sales_30d" : "own_sale_30d";
         }
-        else return new(current, false, RepriceReason.NoCompetitor, 0) { Rule = "wait" };
+        else return new(current, false, RepriceReason.NoCompetitor, 0) { Rule = "wait", AheadUnits = aheadUnits };
 
         var weak = reason == RepriceReason.WeakEvidence;
         var clamped = floor > Math.Max(1, target) ? floor : 0;
@@ -188,7 +218,8 @@ public static class RepriceRules
         var d = new RepriceDecision(target, true, reason, p > 0 ? p : boundary)
         {
             LotPrice = p, BaitBoundary = boundary, Rule = rule, Supported = supported, DemandSupported = demand, Weak = weak,
-            ClampedFloor = clamped, MatchedBait = matchedBait
+            ClampedFloor = clamped, MatchedBait = matchedBait,
+            AheadUnits = aheadUnits, Trigger = trigger, RepeatSeller = repeatSeller
         };
         if (target == current) return d with { Apply = false, Reason = RepriceReason.NoChange };
         if (supported || LimitExceeded(current, target, settings.MaxDropPercent, settings.MaxRaisePercent) is not { } guard)
@@ -199,6 +230,26 @@ public static class RepriceRules
             && Math.Abs(target - current) <= Math.Abs(reviewedPrice.Value - current) + reviewedPrice.Value * 0.05m)
             return d with { MatchedPrice = true };
         return d with { Apply = false, Reason = guard };
+    }
+
+    private static (long Price, string? Trigger, string? Seller) Competitor(IReadOnlyList<MarketOffer> offers,
+        int quantity, decimal? tolerance, IReadOnlySet<string>? previousCheaperSellers)
+    {
+        if (tolerance == null)
+        {
+            var price = LotPrice(offers, quantity);
+            return (price, price > 0 ? "lot_rule" : null, null);
+        }
+
+        long units = 0;
+        foreach (var offer in offers)
+        {
+            units += offer.Quantity;
+            if (units > tolerance) return (offer.Price, "tolerance", null);
+            if (previousCheaperSellers?.Contains(offer.SellerKey) == true)
+                return (offer.Price, "repeat_seller", string.IsNullOrWhiteSpace(offer.Seller) ? offer.SellerKey : offer.Seller);
+        }
+        return default;
     }
 
     public static RepriceReason? LimitExceeded(long current, long proposed, double maxDrop, double maxRaise)

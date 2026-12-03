@@ -10,6 +10,7 @@ internal sealed record SalesSignal(long? H, bool Valid, long? H30, long? Own, IR
     internal int Groups { get; init; }
     internal int KnownBuyers { get; init; }
     internal int MatchedOwn { get; init; }
+    internal decimal? Velocity { get; init; }
     internal long? BaitReference => Valid ? H : H30;
 
     internal static readonly SalesSignal Empty = new(null, false, null, null, []);
@@ -23,24 +24,31 @@ internal sealed record SalesSignal(long? H, bool Valid, long? H30, long? Own, IR
     internal static bool Within(long price, long basis) => Math.Abs(price - basis) * 10m <= basis;
 
     internal static SalesSignal Calculate(uint item, bool hq, int quantity, IEnumerable<MarketSale> market,
-        IEnumerable<ListingRecord> own, DateTime now)
+        IEnumerable<ListingRecord> own, DateTime now, bool matchQuality = true)
     {
         var since = now.AddDays(-30);
         var ours = own.Where(r => r.ItemId == item && r.IsHq == hq && r.RecordedSaleUtc >= since.AddMinutes(-5)
             && r.RecordedSaleUtc <= now).OrderByDescending(r => r.RecordedSaleUtc).ToArray();
         var last = ours.FirstOrDefault(r => r.RecordedSaleUtc >= since);
         var ownPrice = last == null ? 0 : RestockPricing.SaleUnitPrice(last);
-        var eligible = market.Where(s => s.ItemId == item && s.IsHq == hq && s.UnitPrice is > 0 and <= uint.MaxValue
-            && 2L * s.Quantity >= quantity && s.Quantity < 2L * quantity && s.SoldUtc >= since && s.SoldUtc <= now).ToArray();
+        var itemSales = market.Where(s => s.ItemId == item && s.UnitPrice is > 0 and <= uint.MaxValue
+            && s.SoldUtc >= since && s.SoldUtc <= now).ToArray();
+        var eligible = itemSales.Where(s => s.IsHq == hq
+            && 2L * s.Quantity >= quantity && s.Quantity < 2L * quantity).ToArray();
         var external = DailyMarketSales.External(eligible, ours).ToArray();
-        var week = external.Where(s => s.SoldUtc >= now.AddDays(-7)).ToArray();
+        var weekStart = now.AddDays(-7);
+        var week = external.Where(s => s.SoldUtc >= weekStart).ToArray();
+        var velocitySales = itemSales.Where(s => (!matchQuality || s.IsHq == hq) && s.Quantity > 0 && s.SoldUtc >= weekStart).ToArray();
+        decimal? velocity = velocitySales.Length < 3 ? null
+            : velocitySales.Sum(s => (long)s.Quantity) * (decimal)TimeSpan.TicksPerHour
+                / Math.Max(6 * TimeSpan.TicksPerHour, (now - velocitySales.Min(s => s.SoldUtc)).Ticks);
         var recent = week.Where(s => s.SoldUtc >= now.AddHours(-48)).ToArray();
         var (h, groups) = Median(week, quantity, now);
         var buyers = week.Select(s => s.BuyerName).Where(b => !string.IsNullOrWhiteSpace(b)).Distinct().Count();
         var valid = groups >= 3 && recent.Length > 0 && buyers >= 2;
         var (h30, groups30) = Median(external, quantity, now);
         return new(h, valid, groups30 >= 2 ? h30 : null, ownPrice is > 0 and <= uint.MaxValue ? ownPrice : null, recent)
-            { Groups = groups, KnownBuyers = buyers, MatchedOwn = eligible.Length - external.Length };
+            { Groups = groups, KnownBuyers = buyers, MatchedOwn = eligible.Length - external.Length, Velocity = velocity };
     }
 
     private static (long? Price, int Groups) Median(IEnumerable<MarketSale> sales, int quantity, DateTime now)

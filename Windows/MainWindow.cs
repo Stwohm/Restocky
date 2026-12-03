@@ -266,6 +266,15 @@ public sealed class MainWindow : Window, IDisposable
             configuration.Save();
         }
 
+        var aheadMinutes = configuration.AheadToleranceMinutes;
+        ImGui.SetNextItemWidth(120);
+        if (ImGui.InputInt(Strings.AheadToleranceSetting, ref aheadMinutes))
+        {
+            configuration.AheadToleranceMinutes = Math.Max(0, aheadMinutes);
+            configuration.Save();
+        }
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(Strings.AheadToleranceHint);
+
         var maxDrop = (float)configuration.MaxDropPercent;
         ImGui.SetNextItemWidth(120);
         if (ImGui.InputFloat("Max drop % per change (0 = off)", ref maxDrop, 1f, 5f, "%.0f"))

@@ -14,10 +14,12 @@ internal sealed class UndercutHistoryHost : IDisposable
     private readonly IObjectTable objectTable;
     private readonly IPluginLog log;
     private readonly string path;
+    private readonly string aheadPath;
     private DateTime nextSaveUtc;
     private bool disposed;
 
     public UndercutHistory History { get; }
+    internal AheadStockHistory AheadStock { get; }
     public ListingMarketScans ListingScans { get; } = new();
 
     public UndercutHistoryHost(MarketWatcher watcher, Configuration configuration, IFramework framework,
@@ -30,7 +32,9 @@ internal sealed class UndercutHistoryHost : IDisposable
         this.objectTable = objectTable;
         this.log = log;
         path = Path.Combine(directory, "undercut-history.json");
+        aheadPath = Path.Combine(directory, "ahead-stock-scans.json");
         History = UndercutHistory.Load(path, DateTime.UtcNow);
+        AheadStock = AheadStockHistory.Load(aheadPath, DateTime.UtcNow);
         watcher.OffersUpdated += OnOffersUpdated;
         framework.Update += OnUpdate;
     }
@@ -78,8 +82,16 @@ internal sealed class UndercutHistoryHost : IDisposable
             }
         }
 
-        if (lowestNq > 0) History.RecordScan(itemId, false, lowestNq, scan.Competitors(false, configuration.MatchQuality.For(itemId, false)), observedUtc);
-        if (lowestHq > 0) History.RecordScan(itemId, true, lowestHq, scan.Competitors(true, configuration.MatchQuality.For(itemId, true)), observedUtc);
+        RecordQuality(false, lowestNq);
+        RecordQuality(true, lowestHq);
+
+        void RecordQuality(bool hq, long ourPrice)
+        {
+            var offers = scan.Competitors(hq, configuration.MatchQuality.For(itemId, hq));
+            if (ourPrice > 0) History.RecordScan(itemId, hq, ourPrice, offers, observedUtc);
+            if (scan.WorldId == player.HomeWorld.RowId && scan.Observation is { } observation)
+                AheadStock.Record(scan.WorldId, itemId, hq, observation.ScanUtc, ourPrice, offers);
+        }
     }
 
     private void OnUpdate(IFramework _)
@@ -94,6 +106,11 @@ internal sealed class UndercutHistoryHost : IDisposable
     {
         if (History.Dirty && !History.Save(path, nowUtc))
             log.Warning("[Restocker] could not write undercut-history.json");
+        try { AheadStock.SaveIfDirty(aheadPath, nowUtc); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log.Warning(ex, "[Restocker] could not write ahead-stock-scans.json");
+        }
     }
 
     public void Dispose()

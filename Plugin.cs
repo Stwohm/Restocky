@@ -422,8 +422,13 @@ public sealed class Plugin : IDalamudPlugin
         var world = MarketWatcher.HomeWorldId;
         if (world == 0) return SalesSignal.Empty;
         var ours = RestockPricing.OwnSales(Tracker.Tracker, item, hq, PlayerState.ContentId, world, Configuration.Snapshots);
-        return SalesSignal.Calculate(item, hq, quantity, MarketWatcher.SalesFor(world, item), ours, now);
+        return SalesSignal.Calculate(item, hq, quantity, MarketWatcher.SalesFor(world, item), ours, now,
+            Configuration.MatchQuality.For(item, hq));
     }
+
+    internal IReadOnlySet<string>? PreviousCheaperSellers(uint item, bool hq, BoardObservation? observation, DateTime now)
+        => observation == null ? null
+            : Undercuts.AheadStock.PreviousSellers(MarketWatcher.HomeWorldId, item, hq, observation.ScanUtc, now);
 
     internal RestockPrice RestockQuote(string intent, uint item, bool hq, int quantity, long floor, DateTime now,
         MarketScan? live = null, long current = 0)
@@ -432,7 +437,10 @@ public sealed class Plugin : IDalamudPlugin
         var cached = MarketWatcher.Cache.CachedScan(world, item);
         var price = RestockPricing.Resolve(quantity, live?.WorldId == world ? live : null, cached, now,
             Configuration.AutoRestockMaxScanAgeHours, hq, Configuration.MatchQuality.For(item, hq), floor,
-            Configuration.ToRepriceSettings(), SalesFor(item, hq, quantity, now), Configuration.IsHeld(item, hq), current);
+            Configuration.ToRepriceSettings(), SalesFor(item, hq, quantity, now), Configuration.IsHeld(item, hq), current,
+            observation => PreviousCheaperSellers(item, hq, observation, now));
+        if (intent == "restock" && price.UnitPrice > 0 && price.Decision is { Observation: { } scan, Offers: { } offers })
+            Undercuts.AheadStock.RecordRestockTarget(world, item, hq, scan.ScanUtc, price.UnitPrice, offers);
         RecordQuote(intent, item, hq, quantity, current, floor, price.Decision);
         return price;
     }

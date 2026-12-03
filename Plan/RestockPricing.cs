@@ -17,7 +17,8 @@ internal static class RestockPricing
 {
     internal static RestockPrice Resolve(int q, MarketScan? live, (MarketScan Scan, DateTime UpdatedUtc)? cached,
         DateTime now, int maxAgeHours, bool hq, bool matchQuality, long floor, RepriceSettings settings,
-        SalesSignal sales, bool held = false, long current = 0)
+        SalesSignal sales, bool held = false, long current = 0,
+        Func<BoardObservation?, IReadOnlySet<string>?>? previousSellers = null)
     {
         var age = TimeSpan.Zero;
         if (live == null && cached is { } cache && cache.UpdatedUtc <= now && now - cache.UpdatedUtc < TimeSpan.FromHours(maxAgeHours))
@@ -25,7 +26,8 @@ internal static class RestockPricing
         else cached = null;
         var board = live ?? cached?.Scan;
         var offers = board?.Competitors(hq, matchQuality) ?? [];
-        var d = RepriceRules.Quote(q, current, offers, floor, settings, sales, held: held)
+        var d = RepriceRules.Quote(q, current, offers, floor, settings, sales, held: held,
+            previousCheaperSellers: previousSellers?.Invoke(board?.Observation))
             with { Observation = board?.Observation };
         var kind = d.Reason switch
         {
