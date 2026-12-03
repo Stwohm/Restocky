@@ -10,6 +10,9 @@ namespace Restocker.Market;
 internal sealed class AheadStockHistory
 {
     private static readonly TimeSpan Retention = TimeSpan.FromHours(3);
+    // A full cycle can scan the same retainer twice within minutes. Only a scan from an earlier cycle can
+    // show that a cheaper seller stayed (or came back) in front of us.
+    internal static readonly TimeSpan MinGap = TimeSpan.FromMinutes(30);
     private readonly object gate = new();
     private readonly Dictionary<(uint World, uint Item, bool Hq), (Scan Latest, Scan? Previous)> scans = new();
     private bool dirty;
@@ -24,8 +27,8 @@ internal sealed class AheadStockHistory
         lock (gate)
         {
             if (!scans.TryGetValue((world, item, hq), out var pair)) return null;
-            var prior = pair.Latest.Utc < scanUtc ? pair.Latest : pair.Previous;
-            return prior != null && prior.Utc < scanUtc && prior.Utc <= now
+            var prior = scanUtc - pair.Latest.Utc >= MinGap ? pair.Latest : pair.Previous;
+            return prior != null && scanUtc - prior.Utc >= MinGap && prior.Utc <= now
                 && now - prior.Utc <= Retention && scanUtc - prior.Utc <= Retention ? prior.Sellers : null;
         }
     }
@@ -65,7 +68,8 @@ internal sealed class AheadStockHistory
     private void Store(Scan scan)
     {
         scans.TryGetValue(scan.Key, out var pair);
-        var previous = pair.Latest?.Utc == scan.Utc ? pair.Previous : pair.Latest;
+        // Rescans within MinGap replace the latest scan and keep the earlier cycle as the previous one.
+        var previous = pair.Latest == null || scan.Utc - pair.Latest.Utc < MinGap ? pair.Previous : pair.Latest;
         if (previous != null && scan.Utc - previous.Utc > Retention) previous = null;
         scans[scan.Key] = (scan, previous);
     }

@@ -415,6 +415,30 @@ public sealed class QuoteTests
     }
 
     [Fact]
+    public void Raw_amber_rescan_in_the_same_cycle_is_not_a_previous_scan()
+    {
+        // Full cycle 2026-12-03 04:20 and 04:22: the second visit must not count Averill's 3 units as a repeat.
+        MarketOffer[] board = [new(730, "Averill", 3), new(750, "B", 99), new(750, "B", 99), new(750, "B", 99)];
+        var history = new AheadStockHistory();
+        history.Record(5, 1, false, Now.AddMinutes(-2), 749, board);
+        history.Record(5, 1, false, Now, 749, board);
+        var d = Both(99, board, SalesSignal.Empty with { Velocity = 8.5m }, 749, 749,
+            previousSellers: history.PreviousSellers(5, 1, false, Now, Now));
+        Assert.Equal(750, d.LotPrice);
+        Assert.Equal("tolerance", d.Trigger);
+
+        // An earlier cycle an hour before still counts after the quick rescan.
+        var cycles = new AheadStockHistory();
+        cycles.Record(5, 1, false, Now.AddHours(-1), 749, board);
+        cycles.Record(5, 1, false, Now.AddMinutes(-2), 749, board);
+        cycles.Record(5, 1, false, Now, 749, board);
+        var repeat = Both(99, board, SalesSignal.Empty with { Velocity = 8.5m }, 729, 749,
+            previousSellers: cycles.PreviousSellers(5, 1, false, Now, Now));
+        Assert.Equal(730, repeat.LotPrice);
+        Assert.Equal("repeat_seller", repeat.Trigger);
+    }
+
+    [Fact]
     public void Raw_amber_keeps_undercutting_a_repeat_seller_instead_of_flapping_back()
     {
         MarketOffer[] board = [new(730, "Ali", 3), new(750, "B", 99), new(750, "B", 99), new(750, "B", 99), new(750, "B", 99)];
