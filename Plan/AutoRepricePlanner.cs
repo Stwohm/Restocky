@@ -62,6 +62,11 @@ public static class AutoRepricePlanner
             if (held) result.HeldCount++;
             if (offers == null && d.Reason == RepriceReason.NoCompetitor)
                 d = d with { Reason = marketTimedOut?.Invoke(l.ItemId) == true ? RepriceReason.NoData : RepriceReason.Error };
+            // An empty board is only evidence when we know this scan read it. A missing scan, or a cached row
+            // without an observation (e.g. a timed-out fetch), must not move a live listing to recent sales.
+            else if (!held && d.Apply && (offers == null || offers.Count == 0 && observation == null))
+                d = d with { Apply = false, NewPrice = l.UnitPrice,
+                    Reason = marketTimedOut?.Invoke(l.ItemId) == true ? RepriceReason.NoData : RepriceReason.Error };
             var undercutters = MarketOfferFormat.Undercutters(offers ?? [], l.UnitPrice);
             var dropped = d.MatchedBait ? [] : BaitFinder.Dropped(offers ?? [], d.BaitBoundary);
             if (dropped.Count > 0)

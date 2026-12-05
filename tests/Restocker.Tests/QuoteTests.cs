@@ -686,4 +686,26 @@ public sealed class QuoteTests
         }
         finally { File.Delete(file); }
     }
+
+    [Fact]
+    public void Bomb_ash_empty_board_without_an_observation_keeps_the_live_price()
+    {
+        // A timed-out fetch fell back to a cached row with no offers and no observation: not a real empty board.
+        var sales = Sales(99, 300, 300, 300);
+        RepriceDecision d = default;
+        var plan = AutoRepricePlanner.Plan("key", "seller", [new(13, 1, false, 99, 357)], (_, _) => [],
+            (_, _) => 0, new(), Now, onDecision: (_, decision, _, _) => d = decision, salesFor: (_, _, _) => sales,
+            marketTimedOut: _ => true);
+        Assert.False(d.Apply);
+        Assert.Equal(357, d.NewPrice);
+        Assert.Equal(RepriceReason.NoData, d.Reason);
+        Assert.Empty(plan.Actions);
+
+        // The same empty board read by this scan is evidence: price from recent sales.
+        plan = AutoRepricePlanner.Plan("key", "seller", [new(13, 1, false, 99, 357)], (_, _) => [],
+            (_, _) => 0, new(), Now, onDecision: (_, decision, _, _) => d = decision, salesFor: (_, _, _) => sales,
+            observationForPlan: () => new BoardObservation("confirmed_empty", Now));
+        Assert.True(d.Apply);
+        Assert.Equal(300, Assert.Single(plan.Actions).UnitPrice);
+    }
 }
